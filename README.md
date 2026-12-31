@@ -17,15 +17,16 @@ Two palettes:
 
 A site with its own dark mode is shown in its light design first, and the palette applies to that, so dark-mode sites look like the rest.
 
-The toolbar popup has three controls:
+The toolbar popup has four controls:
 
 | Control | Choices | Default |
 |---|---|---|
-| **E-ink** (next to the name) | On (always), Off (never), or Auto (only while the Mac is in dark mode; sites as usual by day) | Auto |
-| **Palette** | Warm or Dark, used whenever e-ink is active | Dark |
-| **This site** | On or Off for the site in the current tab, shown by its host name (for example `github.com`) | On |
+| **This site** | Use default, On, or Off for the exact host shown at the top of the popup | Use default |
+| **Default** | On, Off, or Auto (on while the Mac is in dark mode) for sites without their own choice | Auto |
+| **Palette** | Warm or Dark, available even when the filter is off | Dark |
+| **Debug** | Expand to turn captures on or off and view the [debug captures](#debug) | Off |
 
-A line under the name says what applies now, for example "Now: Night (Auto) · Dark e-ink", or "Now: Night (Auto) · This site as usual" on a site switched off. Pages switch live, with no reload, when a setting changes and, in Auto, when macOS changes appearance (at sunset, with the Mac's appearance on Auto). Settings, including the sites switched off, are kept in Chrome sync storage.
+To use E-ink on just one site, set **Default** to **Off**, then choose **On** under **This site**. **Use default** removes that site's exception. Site choices take priority even when the default or the Mac's appearance changes. The line under the host name shows what applies now. Filters switch live, and Chrome sync storage keeps the settings and exceptions.
 
 ## Install
 
@@ -52,6 +53,8 @@ Loading a copy from another folder makes a separate extension with its own setti
 ### Photos, frames and fullscreen
 
 - **Photos**: where the page is inverted, `img`, `video` and `canvas` are inverted back, and so is any element drawn with an inline `background-image` `url()`. A `picture` wrapper is left alone; its `img` is filtered instead, preserving the image's containing block when it is absolutely positioned. X and other React Native for Web sites draw every photo, avatar and video poster as a background, with an invisible `<img>` over it. That flip is `!important`, because the same inline style can set a filter of its own (X writes `filter: brightness(1)` on each one). Nothing inside an element that is already flipped back flips again. Gmail's own UI images stay inverted with the page: sprites on `cleardot.gif` and images under `/icons/mail/` (the wordmark).
+- **Photos from a stylesheet**: CSS can't select an element by its computed background, so `content.js` marks them at each check (once the page is parsed, at load, 2.5 s after load and on each page change) with `data-eink-photo`, and they flip back the same way. Site builders such as Brizy draw every section photo this way. Only an element with no text in it counts, because the flip takes its text along: a link or list item with an icon behind it (Wikipedia's PDF links) stays with the page, and so does a form field, anything under 48 px (an icon), and anything taller than two windows (more likely a texture behind the page).
+- **Backdrops**: a dark translucent layer fixed over a quarter of the window or more, the dimming behind a menu or dialog, would invert into a light haze. `content.js` marks it with `data-eink-scrim` holding its alpha, and where the page is inverted it turns white at that alpha, which dims what is under it once the page is inverted, as the site meant. Its colour is read with the mark taken off, so the next check still sees the page's own backdrop. Proton's menus dim the page this way.
 - **Photo tones**: Dark on a light page dims photos with `brightness(0.8)` before flipping them back. The resulting grayscale runs from 15% black to 71% white, reducing glare from white product shots. Warm and sites that are already dark keep their existing photo tones.
 - **Frames** get no filter of their own, because the top page's filter already covers them. A frame inside an inverted page gets `data-eink-frame="dark"` or `"warm"`, so its photos use that palette's flip and dimming. Frames go by the top page's site for This site, and by their own tab's top page for whether the site is dark anyway: the top page tells `bg.js` whenever its answer changes, `bg.js` passes it to every frame in that tab, and a frame asks its top page as it starts.
 - **Fullscreen content** is drawn outside the root filter, so it gets a filter of its own and stays black and white, in the tones photos have on that page: dimmed gray under Dark on a light page and warm gray under Warm. Nothing inside it flips back. A fullscreen frame gets the page's filter, because its content still flips its photos back. A frame inside a fullscreen player cancels its own photo flip (and Dark's dimming) before the player's photo filter applies. When the whole page goes fullscreen (as on YouTube), the page filter simply stays. The filters are kept in `--eink-page` and `--eink-photo` on `<html>`.
@@ -66,7 +69,7 @@ Loading a copy from another folder makes a separate extension with its own setti
 
 A dark query becomes `(width < 0px)` and a light one `(width >= 0px)`: valid queries that never and always match. `light.css` sets `color-scheme: light`, which decides `light-dark()` colours and form controls. `content.js` runs in Chrome's isolated world for extensions, so it still sees the Mac's real appearance, and Auto keeps working.
 
-`bg.js`, the service worker, registers `light.js` and `light.css` only while E-ink is On or Auto, leaves out the sites switched off, and registers again whenever either changes. A page already open keeps what it loaded with until it reloads.
+`bg.js`, the service worker, registers `light.js` and `light.css` for all sites except those switched off when the default is On or Auto. With Default Off, only sites switched on get them. A page already open keeps the design it loaded with until it reloads.
 
 ### Stylesheets from other sites
 
@@ -105,19 +108,36 @@ After an extension reload invalidates an old content script, its next callback d
 
 ### The popup
 
-A small e-ink reader: a bezel around a screen in the chosen palette, in the system font. The name and icon label the On, Off and Auto switch, and the icon fades while sites show as usual. Each control is a `radiogroup` of native radio buttons styled as segments, so arrow keys move the choice, labels are clickable, and the focused segment shows a ring. Palette is disabled while E-ink is Off.
+The popup uses the chosen palette. Arrow keys move between choices, labels are clickable, and the focused segment shows a ring. Expanding or collapsing Debug doesn't change whether captures are on.
 
 The popup asks the page in the current tab for its host name and whether its own dark theme is on. A page that doesn't answer is one Chrome keeps extensions off, or one that needs a reload; This site is disabled there, with that reason.
+
+### Debug
+
+With Debug on, the popup keeps captures of what E-ink saw, to hand to whoever debugs a page (a person or an agent). **Capture** in the popup, or the shortcut **Option-Shift-D** without opening it (for menus that close when the mouse leaves; change it at `chrome://extensions/shortcuts`), takes one capture of the current tab. The shortcut also switches Debug on. The toolbar badge counts the captures. Each capture holds:
+
+- the page's full address and the settings that apply to it, with the Mac's appearance;
+- E-ink's decision: the palette applied, whether the site counts as dark, the answer remembered for it, and the dark-site check's 12 points read again, each with its lightness and the element that decided it;
+- layers fixed over a quarter of the window or more, with their background, opacity and filters, and whether E-ink marked each as a backdrop;
+- background images in view, whether E-ink marked each as a photo, and the filter each ends up with, because a photo left with the page shows as a negative;
+- a timeline since the navigation started: each palette change and each check, with what set it off (load, 2.5 s after load, a page change and which attribute, in-page navigation, the tab shown, a stylesheet copy), and the page's first paint, so a flash shows whether the filter came before the first paint;
+- a screenshot of the tab as E-ink draws it, at most 1280 px wide.
+
+**What went wrong?** is one note for the whole report, saved as it is typed, because the popup closes when the page is clicked. **Copy** puts the note and every capture on the clipboard as one Markdown report. **Copy screenshot** copies the newest capture's screenshot on its own, to paste after the text. **Download all** writes a folder in Downloads (`eink-debug-<date>-<time>/`) with `report.md` and every screenshot next to it, and says where. It needs Chrome's optional "Manage your downloads" permission: switching Debug on asks for it, Download all asks again if it was refused, and switching Debug off gives it back. **Clear all** asks once in the button, then deletes every capture, screenshot and the note.
+
+Debug and its captures stay in `chrome.storage.local` on this computer only, the newest 20 captures. The timeline covers the page in the tab now: a flash during a redirect happened in the page before, which the capture shows only as a redirect count. Reports hold full addresses and screenshots, so keep them out of anything public, this repository included.
 
 ## Files
 
 | File | What it is |
 |---|---|
 | `manifest.json` | The extension's manifest. |
-| `content.js`, `eink.css` | The palettes, the dark-site check and the photo flip, on every page and frame. |
+| `settings.js` | Default settings and site overrides shared by the popup and pages. |
+| `content.js`, `eink.css` | The palettes, the dark-site check, the photo flip and backdrops, on every page and frame. |
 | `light.js`, `light.css` | The light design first, in the page's own world. |
-| `bg.js` | The service worker: registers `light.js`, fetches stylesheets for it, and passes a top page's answer to its frames. |
+| `bg.js` | The service worker: registers `light.js`, fetches stylesheets for it, passes a top page's answer to its frames, and takes Debug captures. |
 | `popup.html`, `popup.css`, `popup.js` | The toolbar popup. |
+| `debug.js` | The popup's Debug panel: the note, the report, Copy, Copy screenshot, Download all and Clear all. |
 | `icons/icon.svg` | The icon's source. Export the PNGs with `for s in 16 32 48 128; do rsvg-convert -w $s -h $s icons/icon.svg -o icons/icon-$s.png; done`. |
 | `toggle.test.js`, `test/` | The checks below, and the pages they serve. |
 | `docs/screenshot.jpg` | The screenshot at the top, taken in headless Chrome. |
@@ -129,16 +149,16 @@ Chrome doesn't let extensions change its own pages (`chrome://` settings, extens
 ## Known limits
 
 - **A dark theme saved on the site itself** (an account setting such as YouTube's or Gmail's own dark theme, or a theme picked on the site and kept in its storage) stays selected. The dark-site check gives Dark as grayscale with softened contrast and Warm as paper. Setting the site's own appearance to "system" or "device" lets the light design come through. Filtered shades still depend on the site's original colours.
-- **Switching off** (This site, or E-ink Off) removes the filter at once, but a page already open keeps its light design until it reloads, and then shows its own dark mode again.
-- **Frames from another site inside a site switched off** still get the light design, because `light.js` goes by each frame's own host.
+- **Switching off** removes the filter at once, but a page already open keeps its light design until it reloads, and then shows its own dark mode again.
+- **Frames from another site** follow the top page for filtering, but use their own host's setting for the light design.
 - **Shadow DOM**: photos inside shadow roots stay inverted, because page CSS doesn't reach into them, and styles in declarative shadow DOM (`<template shadowrootmode>`) aren't rewritten to light.
 - **Server-chosen themes**: a site that picks its theme on the server from the `Sec-CH-Prefers-Color-Scheme` request header stays dark and falls back to the dark-site check.
-- **Images and icons**: images set as CSS backgrounds from a stylesheet (not inline), emoji and inline SVG stay inverted with the page under Dark. Text inside an element whose inline background image is flipped back shows in that element's own colours. SVG icons in `<img>` are flipped back like photos, so a dark icon can show dark on dark. Canvas-based apps such as online document editors are flipped back too, so their canvas may stay bright (inferred).
+- **Images and icons**: emoji and inline SVG stay inverted with the page under Dark, and so do background images from a stylesheet on an element with text in it, on a pseudo-element (`::before`, `::after`), or under 48 px. A stylesheet photo the page adds or shows between checks, such as in an endless feed, stays a negative until the next check, and a backdrop hidden at a check is lightened only at the next (inferred). Text inside an element whose inline background image is flipped back shows in that element's own colours. SVG icons in `<img>` are flipped back like photos, so a dark icon can show dark on dark. Canvas-based apps such as online document editors are flipped back too, so their canvas may stay bright (inferred).
 - **Copy-protected video** (Widevine, used by streaming sites) does take the filters: in headless Chrome on a Widevine test stream, and on screen on Disney+ (reported by the owner).
 - **The white background** for pages without one also covers the area below a short page that sets a background only on `<body>`. Under Dark that strip is a few levels darker than the rest (`#262626` instead of `#2b2b2b` on the Gmail fixture).
 - **The dark-site check** samples colours, so an unusual layout can still be read either way. The answer is remembered per site until a check disagrees.
-- **The list of sites switched off** is one sync item, which Chrome limits to 8,192 bytes, roughly 300 host names. Past that, the popup says it could not save the setting.
-- **Cost**: a full-page filter keeps the GPU busier while scrolling or playing video (in a headless test, Chrome's GPU process used about twice the CPU time, with no dropped frames). Rewriting stylesheets took 3–54 ms of main-thread time per page load in the same test, most on the largest sites. Each dark-site check took about 88 ms on a page of 46,000 elements, nearly all of it Chrome restyling the page while `data-eink` is lifted.
+- **Site exceptions** have separate On and Off lists, each limited to 8,192 bytes in Chrome sync storage, roughly 300 host names. Past that, the popup says it could not save the setting.
+- **Cost**: a full-page filter keeps the GPU busier while scrolling or playing video (in a headless test, Chrome's GPU process used about twice the CPU time, with no dropped frames). Rewriting stylesheets took 3–54 ms of main-thread time per page load in the same test, most on the largest sites. Each dark-site check took about 88 ms on a page of 46,000 elements, nearly all of it Chrome restyling the page while `data-eink` is lifted. The same reads as the marking of photos and backdrops, run in the page, took 1–4 ms on pages of 1,000 to 2,500 elements and 11 ms on a Wikipedia article of 22,000 (headless, 2026-11-04).
 
 ## Tests
 
@@ -157,6 +177,8 @@ npm i --no-save playwright-core && node test/e2e.js
 - **Light design**: every form of the colour-scheme query and rewriting it twice, nested and imported rules, late rules and media attributes, and the cross-origin copy and its `media`.
 - **Trust boundaries**: the relay's and the fetch's checks, the 2 MB cap on a body of unknown length, and local and private hosts.
 - **Registration**: the sites left out of `light.js`, IPv6 and underscore hosts included.
+- **Debug captures**: what the top page reports (settings, the grid, only the large fixed layers that show, background images in view, and the timeline with each cause), frames not answering, the newest 20 kept with their screenshots, the shortcut, a page E-ink can't run on, and the badge count.
+- **Marked photos and backdrops**: which stylesheet backgrounds count as photos (not icons, text with an icon behind it, form fields or tall textures) and which fixed layers as backdrops (not light veils, opaque layers or small panels), a backdrop staying marked under its own white, marks taken off when the page changes, and frames marking their own.
 
 ### End-to-end test
 
@@ -182,7 +204,9 @@ On small pages served at `sites.test`, in dark mode, it checks that:
 - a page whose dark theme comes from another origin's stylesheet, as Brave Search's Auto theme does (`test/auto-theme.html` and `test/auto-theme.css`), is inverted in the same frame the light copy lands, with that copy slowed down as when the extension's worker wakes;
 - a page with no background (`test/plain.html`) is dark gray, not white;
 - six ways of going fullscreen (`test/fullscreen.html` and the embedded player `test/embed.html`: a player, the video itself, a frame the page makes fullscreen, a player with a frame in it, an embed making its own player fullscreen, and the whole page) are black and white in both palettes, on a light page and on one that is dark anyway, never in colour or a negative; keep the tones the photo has in the page (within 6 levels); and leave the page as it was;
-- a page built like X (`test/social.html`: photos drawn as inline backgrounds, an avatar inside a background banner, a photo viewer opened with `pushState` over a black backdrop, a dark theme switched on late, and a frame from another site) shows every photo in gray, never a negative, flips the frame's photo back only while the page around it is inverted, is checked again on each change, gets `data-eink` back if it strips it, and isn't rewritten while idle.
+- a page built like X (`test/social.html`: photos drawn as inline backgrounds, an avatar inside a background banner, a photo viewer opened with `pushState` over a black backdrop, a dark theme switched on late, and a frame from another site) shows every photo in gray, never a negative, flips the frame's photo back only while the page around it is inverted, is checked again on each change, gets `data-eink` back if it strips it, and isn't rewritten while idle;
+- a product photo as an `img`, inside a `picture`, inside an inline background and as a stylesheet background (`test/picture.html`, on its own and in a frame) shows the same tones in both palettes, and a 24 px icon drawn as a stylesheet background stays with the page;
+- a page with a dimming backdrop (`test/overlay.html`) is as dark under the backdrop as above it, also after a page change; a Debug capture of it lists the backdrop, marked, but not a small toast, has the timeline and paint times, a screenshot that shows the page under Dark, and the badge count; the note is saved as typed; Copy gives the Markdown report with the note and no screenshot file names, Copy screenshot gives the screenshot as a PNG, and Clear all deletes the captures, screenshots and note. Download all isn't covered, because headless Chrome can't answer the permission prompt; a copy holding the permission downloaded `report.md` and the screenshot into a folder, and reported a cancelled Save dialog as not downloaded.
 
 The fixtures approximate real sites. The 2026-10-20 check on real Gmail (light theme) is in the commit history, and the 2026-10-31 build was compared on GitHub, MDN, Next.js docs, YouTube and BBC in headless Chrome. These tests repeat none of that.
 

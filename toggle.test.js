@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 
 const settled = () => new Promise(resolve => setImmediate(resolve));
+const settingsScript = fs.readFileSync(`${__dirname}/settings.js`, "utf8");
 
 // held: each sync save waits there until the test calls its resolve() or reject().
 function storage({ stored = {}, loadFails = false, saveFails = false, local = {}, held } = {}) {
@@ -51,9 +52,10 @@ class OffscreenCanvas {
 // a page that differs by place. frame: run as a frame inside a page of https://example.com.
 // scheme: the page's <meta name="color-scheme">; classes: on <body>. links: the page's stylesheet
 // links; fetched: what the extension hands back for a stylesheet light.js can't read; topDark: what
-// a frame's top page answers when the frame asks.
+// a frame's top page answers when the frame asks. elements: every element in <body>, each with
+// the computed style it reports.
 function content({ night = false, backgrounds = lightPage, pageAt, frame = false, contentType = "text/html", scheme,
-  classes = [], links = [], fetched = "", topDark, invalid = false, ...options } = {}) {
+  classes = [], links = [], elements = [], fetched = "", topDark, invalid = false, ...options } = {}) {
   const attributes = {}, events = {}, messages = [], filteredReads = [], dispatched = [], sent = [];
   const timers = [], observers = [], navigation = [];
   const chromeStorage = storage(options), mac = appearance(night);
@@ -62,11 +64,12 @@ function content({ night = false, backgrounds = lightPage, pageAt, frame = false
     options?.signal?.addEventListener("abort", () => { delete events[name]; }, { once: true });
   };
   const sandbox = {
-    matchMedia: mac.matchMedia, innerWidth: 1000, innerHeight: 800, URL, OffscreenCanvas, AbortController,
+    matchMedia: mac.matchMedia, innerWidth: 1000, innerHeight: 800, devicePixelRatio: 2, URL, OffscreenCanvas, AbortController,
+    performance: { now: () => 1234.4, getEntriesByType: type => type === "paint" ? [{ name: "first-paint", startTime: 76.2 }] : [] },
     CustomEvent: class { constructor(type, { detail }) { this.type = type; this.detail = detail; } },
     MutationObserver: class { constructor(callback) { this.callback = callback; this.dropped = 0; observers.push(this); }
       observe() {} disconnect() { this.disconnected = true; } takeRecords() { this.dropped++; return []; } },
-    getComputedStyle: el => { filteredReads.push("data-eink" in attributes); return { backgroundColor: el.backgroundColor }; },
+    getComputedStyle: el => { filteredReads.push("data-eink" in attributes); return { backgroundColor: el.backgroundColor, backgroundImage: "none", ...el.style }; },
     addEventListener: listen,
     setTimeout(callback) { timers.push(callback); return timers.length; },
     clearTimeout(id) { if (id) timers[id - 1] = null; },
@@ -80,10 +83,10 @@ function content({ night = false, backgrounds = lightPage, pageAt, frame = false
       dispatchEvent(event) { dispatched.push(event); },
       elementFromPoint: (x, y) => pageAt ? pageAt(x, y) : chain(backgrounds),
       querySelector: selector => selector.startsWith("meta") && scheme ? { content: scheme } : null,
-      querySelectorAll: () => links,
+      querySelectorAll: selector => selector === "body *" ? elements : links,
       body: { classList: { contains: name => classes.includes(name) } },
       documentElement: {
-        classList: { contains: () => false }, getAttribute: name => attributes[name] ?? null,
+        className: "", classList: { contains: () => false }, getAttribute: name => attributes[name] ?? null,
         setAttribute(name, value) { attributes[name] = value; }, removeAttribute(name) { delete attributes[name]; },
         toggleAttribute(name, on) { if (on) attributes[name] = ""; else delete attributes[name]; }
       } },
@@ -95,10 +98,12 @@ function content({ night = false, backgrounds = lightPage, pageAt, frame = false
   sandbox.window = sandbox;
   sandbox.window.top = frame ? {} : sandbox;
   if (invalid) { delete sandbox.chrome.runtime; delete sandbox.chrome.storage; }
-  vm.runInNewContext(fs.readFileSync(`${__dirname}/content.js`, "utf8"), sandbox);
+  vm.runInNewContext(settingsScript + fs.readFileSync(`${__dirname}/content.js`, "utf8"), sandbox);
   return { palette: () => attributes["data-eink"] ?? "off", siteDark: () => "data-site-dark" in attributes,
     flipsBack: () => "data-eink-frame" in attributes, framePalette: () => attributes["data-eink-frame"], filteredReads, sent,
     ping: () => new Promise(resolve => messages[0]("eink-ping", {}, resolve)),
+    // What the page reports for a Debug capture.
+    debug: () => new Promise(resolve => messages[0]("eink-debug", {}, resolve)),
     answersPing: () => { let answered = false; messages.forEach(listener => listener("eink-ping", {}, () => { answered = true; })); return answered; },
     // bg.js passing on the top page's answer to every frame in the tab.
     told: siteDark => messages.forEach(listener => listener({ siteDark }, {}, () => {})),
@@ -108,7 +113,7 @@ function content({ night = false, backgrounds = lightPage, pageAt, frame = false
     change: (changes, area = "sync") => chromeStorage.listeners.forEach(listener => listener(changes, area)),
     // The page navigating in place, changing <html> or <body>, or stripping one of our attributes.
     navigate: () => navigation.forEach(listener => listener()), popstate: () => events.popstate(),
-    pageChanges: () => observers[0].callback([]), strip: name => { delete attributes[name]; observers[0].callback([]); },
+    pageChanges: (records = []) => observers[0].callback(records), strip: name => { delete attributes[name]; observers[0].callback([]); },
     pendingTimers: () => timers.filter(Boolean).length, silenced: () => observers[0].dropped, location: sandbox.location,
     invalidate: () => { delete sandbox.chrome.runtime; delete sandbox.chrome.storage; },
     invalidateId: () => { delete sandbox.chrome.runtime.id; },
@@ -198,18 +203,26 @@ function light({ sheets = [] } = {}) {
     added: node => observers.find(observer => observer.observed.includes(sandbox.document)).callback([{ type: "childList", addedNodes: [node] }]) };
 }
 
-// Runs bg.js with fake Chrome APIs. stored: sync storage; response: what fetch returns; page: what a
-// tab's top page answers, or nothing where E-ink can't run.
-function background({ stored = {}, response, page } = {}) {
-  const calls = [], listeners = {}, fetches = [], tabMessages = [];
+// Runs bg.js with fake Chrome APIs. stored: sync storage; local: local storage; response: what fetch
+// returns; page: what a tab's top page answers, or nothing where E-ink can't run; report: what it
+// answers for a Debug capture. Tabs here are in the background, so captures take no screenshot.
+function background({ stored = {}, local = {}, response, page, report } = {}) {
+  const calls = [], listeners = {}, fetches = [], tabMessages = [], badges = [];
   const chrome = {
     tabs: { sendMessage: async (...args) => {
       tabMessages.push(JSON.parse(JSON.stringify(args)));
+      if (args[1] === "eink-debug" && report) return report;
       if (args[1] !== "eink-ping") return;
       if (!page) throw new Error("Could not establish connection. Receiving end does not exist.");
       return page;
-    } },
-    storage: { sync: { get: async () => stored }, onChanged: { addListener(listener) { listeners.changed = listener; } } },
+    }, get: async id => ({ id, windowId: 1, active: false, url: "https://example.com/" }) },
+    storage: { sync: { get: async () => stored }, onChanged: { addListener(listener) { listeners.changed = listener; } },
+      local: { getKeys: async () => Object.keys(local),
+        get: async keys => Object.fromEntries([keys].flat().filter(key => key in local).map(key => [key, local[key]])),
+        set: async values => { Object.assign(local, JSON.parse(JSON.stringify(values))); },
+        remove: async keys => { for (const key of [keys].flat()) delete local[key]; } } },
+    commands: { onCommand: { addListener(listener) { listeners.command = listener; } } },
+    action: { setBadgeText: async ({ text }) => { badges.push(text); } },
     scripting: {
       unregisterContentScripts: async options => { calls.push(["unregister", JSON.parse(JSON.stringify(options))]); },
       registerContentScripts: async scripts => { calls.push(["register", JSON.parse(JSON.stringify(scripts))]); } },
@@ -220,7 +233,7 @@ function background({ stored = {}, response, page } = {}) {
   vm.runInNewContext(fs.readFileSync(`${__dirname}/bg.js`, "utf8"), { chrome, fetch, console, TextDecoder, URL });
   // A message from a content script: what bg.js answers, or null if it doesn't.
   const send = (message, sender) => new Promise(resolve => { if (listeners.message(message, sender, resolve) !== true) resolve(null); });
-  return { calls, listeners, fetches, tabMessages, send, ask: (fetchCSS, sender = { tab: { id: 1 } }) => send({ fetchCSS }, sender) };
+  return { calls, listeners, fetches, tabMessages, send, local, badges, ask: (fetchCSS, sender = { tab: { id: 1 } }) => send({ fetchCSS }, sender) };
 }
 // A response whose body arrives as one chunk.
 const css = (body, type = "text/css; charset=utf-8", extra = {}) => ({ ok: true,
@@ -230,13 +243,13 @@ const css = (body, type = "text/css; charset=utf-8", extra = {}) => ({ ok: true,
 function popup({ night = false, page, ...options } = {}) {
   const element = extra => ({ disabled: true, hidden: true, textContent: "", handlers: {}, ...extra,
     addEventListener(name, handler) { this.handlers[name] = handler; } });
-  const ids = Object.fromEntries(["#controls", "#palette-row", "#site-row", "#site-name", "#caption", "#status", "#theme-note"]
+  const ids = Object.fromEntries(["#controls", "#site-row", "#site-name", "#caption", "#status", "#theme-note"]
     .map(id => [id, element()]));
-  const radios = [["mode", "on"], ["mode", "off"], ["mode", "auto"], ["palette", "warm"], ["palette", "dark"], ["site", "on"], ["site", "off"]]
+  const radios = [["mode", "on"], ["mode", "off"], ["mode", "auto"], ["palette", "warm"], ["palette", "dark"], ["site", "default"], ["site", "on"], ["site", "off"]]
     .map(([name, value]) => element({ name, value, checked: false }));
-  const root = { dataset: {}, off: false, toggleAttribute(name, on) { this.off = on; } };
+  const root = { dataset: {} };
   const chromeStorage = storage(options), mac = appearance(night);
-  vm.runInNewContext(fs.readFileSync(`${__dirname}/popup.js`, "utf8"), {
+  vm.runInNewContext(settingsScript + fs.readFileSync(`${__dirname}/popup.js`, "utf8"), {
     matchMedia: mac.matchMedia,
     document: { querySelector: selector => ids[selector], querySelectorAll: () => radios, documentElement: root },
     chrome: { storage: chromeStorage, tabs: {
@@ -446,6 +459,89 @@ test("the page tells the popup its site and whether it is dark anyway", async ()
   assert.deepEqual({ ...await s.ping() }, { site: "example.com", siteDark: true });
 });
 
+// An element in <body> with its box, its computed style, its attributes and the text in it.
+const element = (name, [left, top, right, bottom], style = {}, { localName = "div", textContent = "" } = {}) => {
+  const attributes = {};
+  return { localName, id: "", classList: [name], attributes, textContent, getBoundingClientRect: () => ({ left, top, right, bottom }),
+    style: { display: "block", visibility: "visible", opacity: "1", backdropFilter: "none", filter: "none", pointerEvents: "auto", ...style },
+    getAttribute: key => attributes[key] ?? null, hasAttribute: key => key in attributes,
+    setAttribute(key, value) { attributes[key] = value; }, removeAttribute(key) { delete attributes[key]; } };
+};
+
+test("a Debug capture reports the settings, the grid, large fixed layers and each change with its cause", async () => {
+  const feed = { backgroundColor: "rgb(20, 20, 20)", localName: "main", id: "feed", classList: ["dark-ui", "wide", "tall", "extra"], parentElement: null };
+  const fixed = (name, box, style = {}) => element(name, box, { position: "fixed", ...style });
+  const elements = [feed, fixed("scrim", [0, 100, 1000, 900], { backgroundColor: "rgba(0, 0, 0, 0.5)", pointerEvents: "none" }),
+    fixed("toast", [0, 0, 300, 100]), fixed("hidden", [0, 0, 1000, 800], { display: "none" }), fixed("offscreen", [1000, 0, 2000, 800])];
+  const s = content({ night: true, stored: { mode: "on" }, pageAt: () => feed, elements }); await settled();
+  s.ready();
+  s.pageChanges([{ type: "attributes", attributeName: "class", target: { localName: "body" } }]); s.tick();
+  // A copy out of the sandbox's realm, as the message to bg.js would be.
+  const page = JSON.parse(JSON.stringify(await s.debug()));
+  assert.deepEqual({ url: page.url, site: page.site, mode: page.mode, palette: page.palette, appearance: page.appearance, siteMode: page.siteMode,
+    look: page.look, siteDark: page.siteDark, checked: page.checked, viewport: page.viewport, paint: page.paint },
+    { url: "https://example.com/", site: "example.com", mode: "on", palette: "dark", appearance: "dark", siteMode: "default",
+      look: "dark (site dark)", siteDark: true, checked: true, viewport: "1000×800 at 2x", paint: ["first-paint 76 ms"] });
+  assert.equal(page.vote, "dark, 12 of 12 points dark");
+  assert.deepEqual(page.points[0], [20, "main#feed.dark-ui.wide.tall"]);
+  // Only layers over a quarter of the window that show: not the toast, the hidden one or the one off screen.
+  assert.deepEqual(page.layers, ["div.scrim · 1000×700 · background rgba(0, 0, 0, 0.5) · marked as a backdrop · opacity 1 · click-through"]);
+  assert.deepEqual(page.backgrounds, []);
+  assert.deepEqual(page.timeline, ["1234 ms: e-ink dark", "1234 ms: check (page parsed): dark, 12 of 12 points dark",
+    "1234 ms: e-ink dark (site dark)", "1234 ms: marked: 0 background photos to flip back, 1 backdrops to lighten",
+    "1234 ms: check (page changed: class on <body>): dark, 12 of 12 points dark"]);
+  // Reading the grid for a capture puts our attribute back, as every check does.
+  assert.equal(s.palette(), "dark");
+  // A frame doesn't answer: only the top page is captured.
+  const frame = content({ frame: true }); await settled();
+  assert.equal(await Promise.race([frame.debug(), settled().then(() => "no answer")]), "no answer");
+});
+
+test("each check marks photos drawn as stylesheet backgrounds and dark translucent backdrops, and unmarks what changed", async () => {
+  const photo = element("photo", [0, 0, 400, 300], { backgroundImage: 'url("hero.jpg")' });
+  const icon = element("icon", [0, 0, 24, 24], { backgroundImage: 'url("sprite.png")' });
+  const texture = element("texture", [0, 0, 1000, 2000], { backgroundImage: 'url("paper.png")' });
+  const gradient = element("gradient", [0, 0, 400, 300], { backgroundImage: "linear-gradient(red, blue)" });
+  // A link wrapped over lines with a PDF icon behind it, as on Wikipedia, and a search field with a magnifier.
+  const link = element("link", [0, 0, 660, 55], { backgroundImage: 'url("pdf.png")' }, { localName: "a", textContent: "Annual report (PDF)" });
+  const search = element("search", [0, 0, 300, 50], { backgroundImage: 'url("magnifier.svg")' }, { localName: "input" });
+  const scrim = element("scrim", [0, 100, 1000, 900], { position: "fixed" });
+  // Marked, it shows eink.css's white instead of the page's own colour.
+  let scrimColour = "rgba(0, 0, 0, 0.5)";
+  Object.defineProperty(scrim.style, "backgroundColor", { enumerable: true,
+    get: () => "data-eink-scrim" in scrim.attributes ? "rgba(255, 255, 255, 0.5)" : scrimColour });
+  const veil = element("veil", [0, 0, 1000, 800], { position: "fixed", backgroundColor: "rgba(255, 255, 255, 0.7)" });
+  const opaque = element("opaque", [0, 0, 1000, 800], { position: "fixed", backgroundColor: "rgb(0, 0, 0)" });
+  const toast = element("toast", [0, 0, 300, 100], { position: "fixed", backgroundColor: "rgba(0, 0, 0, 0.8)" });
+  const all = [photo, icon, texture, gradient, link, search, scrim, veil, opaque, toast];
+  const marks = () => Object.fromEntries(all.map(el => [el.classList[0], { ...el.attributes }]));
+  const body = { backgroundColor: "rgb(255, 255, 255)", localName: "body", id: "", classList: [], parentElement: null };
+  const s = content({ night: true, stored: { mode: "on" }, pageAt: () => body, elements: all }); await settled();
+  s.ready();
+  // Icons stay with the page like text, and so do text and form fields with an image behind them and a
+  // texture taller than two windows; light veils, opaque layers and small fixed panels aren't backdrops.
+  const expected = { photo: { "data-eink-photo": "" }, icon: {}, texture: {}, gradient: {}, link: {}, search: {},
+    scrim: { "data-eink-scrim": "0.50" }, veil: {}, opaque: {}, toast: {} };
+  assert.deepEqual(marks(), expected);
+  // The next check still sees the page's own backdrop under the mark.
+  s.load();
+  assert.deepEqual(marks(), expected);
+  const page = JSON.parse(JSON.stringify(await s.debug()));
+  assert.deepEqual(page.backgrounds, ["div.photo · 400×300 · marked as a photo · filter none", "div.icon · 24×24 · filter none",
+    "div.texture · 1000×2000 · filter none", "a.link · 660×55 · filter none", "input.search · 300×50 · filter none"]);
+  // The page changes them: the next check takes the marks off.
+  photo.style.backgroundImage = "none";
+  scrimColour = "rgba(0, 0, 0, 0)";
+  s.pageChanges([{ type: "attributes", attributeName: "class", target: { localName: "body" } }]); s.tick();
+  assert.deepEqual(marks().photo, {});
+  assert.deepEqual(marks().scrim, {});
+  // Frames mark their own, for a page that inverts them.
+  const inFrame = element("photo", [0, 0, 400, 300], { backgroundImage: 'url("hero.jpg")' });
+  const frame = content({ frame: true, night: true, stored: { mode: "on" }, elements: [inFrame] }); await settled();
+  frame.ready();
+  assert.deepEqual(inFrame.attributes, { "data-eink-photo": "" });
+});
+
 test("a site switched off stays as it is, live, and so do its frames", async () => {
   const off = content({ night: true, stored: { mode: "on", off: ["example.com"] } }); await settled();
   assert.equal(off.palette(), "off");
@@ -463,31 +559,51 @@ test("a site switched off stays as it is, live, and so do its frames", async () 
   assert.equal(ownHost.flipsBack(), true);
 });
 
+test("site choices override every default and follow the top page until reset", async () => {
+  for (const mode of ["off", "on", "auto"]) {
+    const stored = { mode, on: ["example.com"], off: ["widget.example"] };
+    const page = content({ stored, backgrounds: [] }), frame = content({ stored, frame: true });
+    await settled();
+    assert.equal((await page.debug()).siteMode, "on");
+    for (const night of [false, true, false]) {
+      page.setNight(night); frame.setNight(night);
+      assert.equal(page.palette(), "dark");
+      assert.equal(frame.flipsBack(), true);
+    }
+    for (const target of [page, frame]) target.change({ on: { newValue: [] }, off: { newValue: ["example.com"] } });
+    page.setNight(true); frame.setNight(true);
+    assert.equal(page.palette(), "off");
+    assert.equal(frame.flipsBack(), false);
+    for (const target of [page, frame]) target.change({ off: { newValue: [] } });
+    assert.equal(page.palette(), mode === "off" ? "off" : "dark");
+    assert.equal(frame.flipsBack(), mode !== "off");
+  }
+});
+
 test("popup shows the defaults and the state right now", async () => {
-  const s = popup();
+  const s = popup({ page: { site: "example.com" } });
   assert.equal(s.ids["#controls"].disabled, true);
   await settled();
   assert.equal(s.ids["#controls"].disabled, false);
   assert.equal(s.selected("mode"), "auto"); assert.equal(s.selected("palette"), "dark");
-  assert.equal(s.caption(), "Now: Day (Auto) · Sites as usual"); assert.equal(s.root.off, true);
+  assert.equal(s.caption(), "Off · Auto (light mode)");
   s.setNight(true);
-  assert.equal(s.caption(), "Now: Night (Auto) · Dark e-ink"); assert.equal(s.root.off, false);
+  assert.equal(s.caption(), "Dark e-ink · Auto (dark mode)");
   assert.equal(s.ids["#theme-note"].hidden, true);
 });
 
-test("popup saves each choice and dims the palette while off", async () => {
-  const s = popup(); await settled();
-  await s.choose("mode", "on");
-  assert.equal(s.caption(), "Now: On · Dark e-ink");
-  await s.choose("palette", "warm");
-  assert.equal(s.root.dataset.palette, "warm"); assert.equal(s.caption(), "Now: On · Warm paper");
+test("popup saves the palette independently of the default", async () => {
+  const s = popup({ page: { site: "example.com" } }); await settled();
   await s.choose("mode", "off");
-  assert.equal(s.ids["#palette-row"].disabled, true); assert.equal(s.caption(), "Now: Off · Sites as usual");
-  assert.deepEqual(s.writes, [{ mode: "on" }, { palette: "warm" }, { mode: "off" }]);
+  await s.choose("palette", "warm");
+  assert.equal(s.root.dataset.palette, "warm"); assert.equal(s.caption(), "Off · Default");
+  await s.choose("mode", "on");
+  assert.equal(s.caption(), "Warm paper · Default");
+  assert.deepEqual(s.writes, [{ mode: "off" }, { palette: "warm" }, { mode: "on" }]);
 });
 
 test("popup shows a note when this site's own dark theme was detected", async () => {
-  const dark = popup({ page: { site: "example.com", siteDark: true } }); await settled();
+  const dark = popup({ night: true, page: { site: "example.com", siteDark: true } }); await settled();
   assert.equal(dark.ids["#theme-note"].hidden, false);
   const light = popup({ page: { site: "example.com", siteDark: false } }); await settled();
   assert.equal(light.ids["#theme-note"].hidden, true);
@@ -495,26 +611,40 @@ test("popup shows a note when this site's own dark theme was detected", async ()
   assert.equal(blocked.ids["#theme-note"].hidden, true);
 });
 
-test("popup switches this site off and on, keeping the other sites in the list", async () => {
-  const s = popup({ night: true, page: { site: "example.com", siteDark: false }, stored: { off: ["a.example"] } }); await settled();
+test("popup can turn just this site on, move it between lists and forget it", async () => {
+  const stored = { mode: "off", off: ["a.example"], on: ["b.example"] };
+  const s = popup({ page: { site: "example.com", siteDark: true }, stored }); await settled();
   assert.equal(s.ids["#site-row"].disabled, false); assert.equal(s.ids["#site-name"].textContent, "example.com");
-  assert.equal(s.selected("site"), "on");
-  await s.choose("site", "off");
-  assert.equal(s.selected("site"), "off"); assert.equal(s.caption(), "Now: Night (Auto) · This site as usual"); assert.equal(s.root.off, true);
+  assert.equal(s.selected("site"), "default");
   await s.choose("site", "on");
-  assert.equal(s.selected("site"), "on"); assert.equal(s.caption(), "Now: Night (Auto) · Dark e-ink");
-  assert.deepEqual(s.writes.map(write => [...write.off]), [["a.example", "example.com"], ["a.example"]]);
-  // Its dark-theme note goes away with it.
-  const dark = popup({ page: { site: "example.com", siteDark: true }, stored: { off: ["example.com"] } }); await settled();
-  assert.equal(dark.selected("site"), "off"); assert.equal(dark.ids["#theme-note"].hidden, true);
+  assert.equal(s.selected("mode"), "off"); assert.equal(s.caption(), "Dark e-ink · On for this site");
+  assert.equal(s.ids["#theme-note"].hidden, false);
+  await s.choose("site", "off");
+  assert.equal(s.caption(), "Off for this site"); assert.equal(s.ids["#theme-note"].hidden, true);
+  await s.choose("site", "default");
+  assert.equal(s.selected("site"), "default"); assert.equal(s.caption(), "Off · Default");
+  assert.deepEqual(JSON.parse(JSON.stringify(s.writes)), [
+    { off: ["a.example"], on: ["b.example", "example.com"] },
+    { off: ["a.example", "example.com"], on: ["b.example"] },
+    { off: ["a.example"], on: ["b.example"] }
+  ]);
+});
+
+test("a failed site save restores the old exclusion and the effective status", async () => {
+  const s = popup({ page: { site: "example.com" }, stored: { mode: "on", off: ["example.com"] }, saveFails: true });
+  await settled();
+  assert.equal(s.selected("site"), "off");
+  await s.choose("site", "on");
+  assert.equal(s.selected("site"), "off"); assert.equal(s.caption(), "Off for this site");
+  assert.match(s.ids["#status"].textContent, /Could not save/);
 });
 
 test("popup disables This site where the page can't answer", async () => {
   const blocked = popup(); await settled();
   assert.equal(blocked.ids["#site-row"].disabled, true); assert.equal(blocked.selected("site"), undefined);
-  assert.match(blocked.ids["#site-name"].textContent, /Chrome doesn't let extensions change this page/);
+  assert.match(blocked.caption(), /Chrome doesn't let extensions change this page/);
   const local = popup({ page: { site: "", siteDark: false } }); await settled();
-  assert.equal(local.ids["#site-row"].disabled, true); assert.match(local.ids["#site-name"].textContent, /no site name/);
+  assert.equal(local.ids["#site-row"].disabled, true); assert.match(local.caption(), /no site name/);
 });
 
 test("popup reverts the choice and says so when saving fails", async () => {
@@ -636,7 +766,7 @@ test("content.js relays only stylesheets the page links to and can't read, and o
   assert.equal(s.sent.length, 20, "at most 20 a page");
 });
 
-test("bg.js registers light.js for every site except those switched off, and not while Off", async () => {
+test("bg.js registers light.js except on excluded sites, or only for explicit On sites under Default Off", async () => {
   // location.hostname gives an IPv6 address in brackets; a host can hold an underscore.
   const s = background({ stored: { mode: "auto", off: ["example.com", "[::1]", "my_host.example", "bad host/*", "a*b.example", "[::1]/*", 42] } });
   s.listeners.installed(); await settled();
@@ -646,6 +776,10 @@ test("bg.js registers light.js for every site except those switched off, and not
   const off = background({ stored: { mode: "off" } });
   off.listeners.startup(); await settled();
   assert.deepEqual(off.calls, [["unregister", { ids: ["light"] }]]);
+  const on = ["example.com", "[::1]", "my_host.example", "bad/*", 42];
+  const pinned = background({ stored: { mode: "off", on } });
+  pinned.listeners.changed({ on: { newValue: on } }, "sync"); await settled();
+  assert.deepEqual(pinned.calls.at(-1)[1][0].matches, ["*://example.com/*", "*://[::1]/*", "*://my_host.example/*"]);
   const live = background();
   live.listeners.changed({ palette: { newValue: "warm" } }, "sync"); await settled();
   assert.equal(live.calls.length, 0, "the palette doesn't change what is registered");
@@ -697,4 +831,38 @@ test("bg.js fetches nothing from this computer or its network for a page that is
   }
   assert.equal(await s.ask("http://192.168.1.20/site.css", from("http://192.168.1.20:8080/")), dark, "a page on the network itself can");
   assert.equal(await s.ask("http://localhost:5173/site.css", from("http://localhost:3000/")), dark);
+});
+
+test("bg.js keeps the newest 20 Debug captures with their screenshots, and counts them on the badge while Debug is on", async () => {
+  const local = { debug: "on" };
+  for (let id = 1; id <= 20; id++) Object.assign(local, { [`capture:${id}`]: { id }, [`shot:${id}`]: "data:image/jpeg;base64," });
+  const report = { url: "https://example.com/inbox", look: "dark" };
+  const s = background({ local, report });
+  assert.equal(await s.send({ capture: 5 }, {}), true);
+  const ids = () => Object.keys(s.local).filter(key => key.startsWith("capture:")).map(key => Number(key.slice(8))).sort((a, b) => a - b);
+  assert.equal(ids().length, 20);
+  assert.ok(!("capture:1" in s.local) && !("shot:1" in s.local), "the oldest goes, with its screenshot");
+  assert.ok("shot:2" in s.local);
+  const newest = ids().at(-1);
+  // A tab in the background gets no screenshot; the page's own report is kept as it came.
+  assert.deepEqual(s.local[`capture:${newest}`], { id: newest, url: "https://example.com/inbox", page: report, shot: false });
+  assert.deepEqual(s.tabMessages.at(-1), [5, "eink-debug", { frameId: 0 }]);
+  // The shortcut takes a capture the same way, and turns Debug on.
+  s.local.debug = "off";
+  s.listeners.command("capture", { id: 6, windowId: 1, active: false, url: "https://example.com/other" }); await settled();
+  assert.equal(s.local.debug, "on");
+  assert.deepEqual(s.tabMessages.at(-1), [6, "eink-debug", { frameId: 0 }]);
+  // The badge counts what is kept, ignores the note, and empties with Debug off.
+  s.listeners.changed({ [`capture:${newest}`]: { newValue: {} } }, "local"); await settled();
+  assert.deepEqual(s.badges, ["20"]);
+  s.listeners.changed({ "debug-note": { newValue: "x" } }, "local"); await settled();
+  assert.deepEqual(s.badges, ["20"], "a note changes no count");
+  s.local.debug = "off"; s.listeners.changed({ debug: { newValue: "off" } }, "local"); await settled();
+  assert.deepEqual(s.badges, ["20", ""]);
+  // A page E-ink can't run on is still captured, with only its address.
+  const blocked = background({});
+  assert.equal(await blocked.send({ capture: 9 }, {}), true);
+  const [key] = Object.keys(blocked.local).filter(name => name.startsWith("capture:"));
+  assert.equal(blocked.local[key].url, "https://example.com/");
+  assert.equal(blocked.local[key].page ?? null, null);
 });

@@ -8,12 +8,18 @@
   body.dark { background: #111; }
   .tile { position: relative; width: 191px; height: 191px; display: inline-block; }
   .tile img { position: absolute; inset: 0; margin: auto; max-width: 100%; max-height: 100%; }
+  /* The same photo as a background image from this stylesheet, as site builders draw section photos, and as a 24 px icon. */
+  #stylesheet, #icon { display: inline-block; background: url("/product.svg") center / cover; }
+  #stylesheet { width: 191px; height: 191px; }
+  #icon { width: 24px; height: 24px; }
 </style>
 </head>
 <body>
 <div class="tile" id="plain"><img src="/product.svg"></div>
 <div class="tile" id="picture"><picture><source srcset="/product.svg" type="image/svg+xml"><img src="/product.svg"></picture></div>
 <div class="tile" id="background" style="background-image: url('/product.svg'); background-size: cover"><picture><img src="/product.svg"></picture></div>
+<div id="stylesheet"></div>
+<div id="icon"></div>
 <script>
   if (location.search === "?dark") document.body.classList.add("dark");
   if (location.search !== "?frame") {

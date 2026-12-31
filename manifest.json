@@ -10,7 +10,14 @@
     "128": "icons/icon-128.png"
   },
   "permissions": ["storage", "scripting"],
+  "optional_permissions": ["downloads"],
   "host_permissions": ["<all_urls>"],
+  "commands": {
+    "capture": {
+      "suggested_key": { "default": "Alt+Shift+D" },
+      "description": "Debug: capture this page"
+    }
+  },
   "background": {
     "service_worker": "bg.js"
   },
@@ -26,7 +33,7 @@
     {
       "matches": ["<all_urls>"],
       "css": ["eink.css"],
-      "js": ["content.js"],
+      "js": ["settings.js", "content.js"],
       "run_at": "document_start",
       "all_frames": true,
       "match_about_blank": true

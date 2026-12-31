@@ -1,13 +1,10 @@
-// off: the sites switched off with This site, by host name.
-const defaults = { mode: "auto", palette: "dark", off: [] };
 const settings = { ...defaults };
 const night = matchMedia("(prefers-color-scheme: dark)");
 const controls = document.querySelector("#controls");
-const paletteRow = document.querySelector("#palette-row");
 const siteRow = document.querySelector("#site-row");
 const siteName = document.querySelector("#site-name");
 const themeNote = document.querySelector("#theme-note");
-const radios = document.querySelectorAll("input[type=radio]");
+const radios = document.querySelectorAll("#controls input[type=radio]");
 const caption = document.querySelector("#caption");
 const status = document.querySelector("#status");
 const names = { warm: "Warm paper", dark: "Dark e-ink" };
@@ -15,40 +12,46 @@ let loaded = false;
 // What the page in this tab says about its site: undefined while asking, null when it can't answer.
 let page;
 
-const offList = () => Array.isArray(settings.off) ? settings.off : [];
+function describe(override, active) {
+  if (!loaded || page === undefined) return "";
+  if (!page) return "Chrome doesn't let extensions change this page, or it needs a reload.";
+  const look = active ? names[settings.palette] : "Off";
+  if (!page.site) return `${look} · This page has no site name to switch.`;
+  if (override === "off") return "Off for this site";
+  if (override === "on") return `${look} · On for this site`;
+  if (settings.mode === "auto") return `${look} · Auto (${night.matches ? "dark" : "light"} mode)`;
+  return `${look} · Default`;
+}
 
 function render() {
-  const siteOff = Boolean(page?.site) && offList().includes(page.site);
-  const active = (settings.mode === "on" || (settings.mode === "auto" && night.matches)) && !siteOff;
+  const override = siteMode(settings, page?.site);
+  const active = isActive(settings.mode, override, night.matches);
   controls.disabled = !loaded;
-  paletteRow.disabled = settings.mode === "off";
   siteRow.disabled = !page?.site;
   for (const radio of radios) {
-    radio.checked = radio.name === "site" ? Boolean(page?.site) && radio.value === (siteOff ? "off" : "on") : settings[radio.name] === radio.value;
+    radio.checked = radio.name === "site" ? Boolean(page?.site) && radio.value === override : settings[radio.name] === radio.value;
   }
   document.documentElement.dataset.palette = settings.palette;
-  document.documentElement.toggleAttribute("data-off", !active);
-  const when = settings.mode === "auto" ? (night.matches ? "Night (Auto)" : "Day (Auto)") : settings.mode === "on" ? "On" : "Off";
-  caption.textContent = `Now: ${when} · ${active ? names[settings.palette] : siteOff ? "This site as usual" : "Sites as usual"}`;
-  siteName.textContent = page === undefined ? "" : page === null ? "Chrome doesn't let extensions change this page, or it needs a reload."
-    : page.site || "This page has no site name to switch.";
-  themeNote.hidden = !page?.siteDark || siteOff;
+  siteName.textContent = page?.site || "E-ink";
+  caption.textContent = describe(override, active);
+  themeNote.hidden = !page?.siteDark || !active;
 }
 
 // What sync storage holds, as far as the popup knows: a failed save goes back to it. Saves run one
 // at a time, in order, so an older choice can't land after a newer one.
 const stored = {};
 let saving = Promise.resolve();
-function save(key, value) {
-  settings[key] = value;
+function save(changes) {
+  Object.assign(settings, changes);
   render();
-  return saving = saving.then(() => chrome.storage.sync.set({ [key]: value })).then(() => {
-    stored[key] = value;
+  return saving = saving.then(() => chrome.storage.sync.set(changes)).then(() => {
+    Object.assign(stored, changes);
     status.textContent = "";
   }, () => {
     // A newer choice of the same setting is on screen: its own save decides.
-    if (settings[key] !== value) return;
-    settings[key] = stored[key];
+    const keys = Object.keys(changes);
+    if (keys.some(key => settings[key] !== changes[key])) return;
+    for (const key of keys) settings[key] = stored[key];
     render();
     status.textContent = "Could not save the setting.";
   });
@@ -71,8 +74,11 @@ chrome.tabs.query({ active: true, currentWindow: true })
 render();
 // Native radios give each row arrow-key selection and clickable labels.
 controls.addEventListener("change", ({ target: { name, value } }) => {
-  if (name !== "site") return save(name, value);
-  const others = offList().filter(host => host !== page.site);
-  return save("off", value === "off" ? [...others, page.site] : others);
+  if (name !== "site") return save({ [name]: value });
+  // Save both lists together so moving a host between them is a single change.
+  const others = list => Array.isArray(list) ? list.filter(host => host !== page.site) : [];
+  const lists = { on: others(settings.on), off: others(settings.off) };
+  if (value !== "default") lists[value].push(page.site);
+  return save(lists);
 });
 night.addEventListener("change", render);

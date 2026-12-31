@@ -1,6 +1,5 @@
 // eink.css is always injected but only applies while <html> carries data-eink="warm|dark" (the top
 // page) or data-eink-frame (a frame inside an inverted page).
-// off: the sites the popup's This site switch turned off, by host name.
 (() => {
 if (!chrome.runtime?.id) return;
 const controller = new AbortController();
@@ -22,7 +21,11 @@ function alive() {
   return false;
 }
 
-const defaults = { mode: "auto", palette: "dark", off: [] };
+// What E-ink did here and when, for the popup's Debug captures: in milliseconds since the
+// navigation started, as paint timings are. It keeps the first 20 events, where flashes happen, and the last 40.
+const timeline = [];
+const note = text => { timeline.push(`${Math.round(performance.now())} ms: ${text}`); if (timeline.length > 60) timeline.splice(20, 1); };
+
 const settings = { ...defaults };
 const night = matchMedia("(prefers-color-scheme: dark)");
 const root = document.documentElement;
@@ -36,7 +39,7 @@ const site = isTop ? location.hostname : hostOf(ancestors[ancestors.length - 1])
 // Whether the site is dark anyway. The answer a top page gets when it loads is remembered per site
 // and appearance, so the next visit starts right. Frames follow their own top page live, through
 // bg.js, not the remembered answer, which another tab of the site may have written.
-let siteDark = false;
+let siteDark = false, shown = "off";
 const darkKey = () => `dark:${site}:${night.matches ? "dark" : "light"}`;
 const cache = {}, reads = {}, checked = new Set();
 const readCache = key => reads[key] ??= chrome.storage.local.get(key).then(values => { if (alive()) cache[key] = values[key]; }, () => {});
@@ -48,9 +51,7 @@ const quietly = write => { write(); observer?.takeRecords(); };
 function apply(values = {}) {
   if (!alive()) return;
   for (const key in defaults) if (key in values) settings[key] = values[key] ?? defaults[key];
-  // Auto: e-ink only while the Mac is in dark mode; macOS Auto flips that at sunset.
-  const off = Array.isArray(settings.off) ? settings.off : [];
-  const active = (settings.mode === "on" || (settings.mode === "auto" && night.matches)) && !off.includes(site);
+  const active = isActive(settings.mode, siteMode(settings, site), night.matches);
   const palette = settings.palette === "warm" ? "warm" : "dark";
   quietly(() => {
     if (!isTop) {
@@ -63,6 +64,8 @@ function apply(values = {}) {
     else if (root.getAttribute("data-eink") !== palette) root.setAttribute("data-eink", palette);
     root.toggleAttribute("data-site-dark", siteDark);
   });
+  const look = active ? palette + (siteDark ? " (site dark)" : "") : "off";
+  if (isTop && look !== shown) note(`e-ink ${shown = look}`);
 }
 
 // A top page tells its frames whenever its answer changes; bg.js passes it to every frame in the tab.
@@ -80,6 +83,7 @@ function recall() {
   const key = darkKey();
   readCache(key).then(() => {
     if (!alive() || key !== darkKey() || checked.has(key) || typeof cache[key] !== "boolean") return;
+    note(`remembered: a ${cache[key] ? "dark" : "light"} site`);
     decide(cache[key]);
   });
 }
@@ -97,8 +101,9 @@ function rgba(colour) {
 }
 
 // light.js gives most sites their light design; a dark theme saved on the site itself stays dark
-// and needs other filters (eink.css). Computed styles ignore our filter.
-function pageIsDark() {
+// and needs other filters (eink.css). Computed styles ignore our filter. points gets each grid
+// point's lightness and the element whose background decided it.
+function pageIsDark(points = []) {
   const scheme = document.querySelector('meta[name="color-scheme"]')?.content.trim().toLowerCase();
   if (scheme === "dark" || scheme === "only dark") return true;
   if (root.classList.contains("dark") || document.body?.classList.contains("dark")) return true;
@@ -106,31 +111,83 @@ function pageIsDark() {
   // canvas if there is none, so one dark player or banner can't decide for the whole page.
   let dark = 0;
   for (let row = 1; row <= 3; row++) for (let col = 1; col <= 4; col++) {
-    let lightness = 255;
+    let lightness = 255, found = null;
     for (let el = document.elementFromPoint(innerWidth * col / 5, innerHeight * row / 4); el; el = el.parentElement) {
       const [r, g, b, a] = rgba(getComputedStyle(el).backgroundColor);
-      if (a > 128) { lightness = 0.2126 * r + 0.7152 * g + 0.0722 * b; break; }
+      if (a > 128) { lightness = 0.2126 * r + 0.7152 * g + 0.0722 * b; found = el; break; }
     }
+    points.push([Math.round(lightness), found]);
     if (lightness < 100) dark++;
   }
   return dark > 6;
+}
+const verdict = (dark, points) => `${dark ? "dark" : "light"}, ${points.length
+  ? `${points.filter(([lightness]) => lightness < 100).length} of 12 points dark` : "from the page's color-scheme or dark class"}`;
+
+// Reads the page's own colours: our white canvas and filters all key off data-eink.
+function measure(points) {
+  const palette = root.getAttribute("data-eink");
+  let dark;
+  quietly(() => {
+    root.removeAttribute("data-eink");
+    try { dark = pageIsDark(points); } finally { if (palette) root.setAttribute("data-eink", palette); }
+  });
+  return dark;
+}
+
+// The part of an element's box inside the window, as [width, height].
+const inWindow = box => [Math.min(box.right, innerWidth) - Math.max(box.left, 0), Math.min(box.bottom, innerHeight) - Math.max(box.top, 0)];
+
+// Photos drawn as background images from a stylesheet, and dimming backdrops: eink.css can't select
+// either by computed style, so each check marks them. A photo (data-eink-photo) is an element with
+// no text in it, flipped back like an <img>, so its text would flip with it: a link or a list item
+// with an icon behind it (Wikipedia's PDF links) stays with the page, and so does a form field, an
+// icon under 48 px, and anything taller than two windows, more likely a texture behind the page. A
+// dark translucent layer fixed over a quarter of the window or more, a menu's or dialog's backdrop,
+// inverts into a light haze: data-eink-scrim holds its alpha, and where the page is inverted it turns
+// white at that alpha, which dims what is under it once inverted. One that is hidden at a check is
+// marked at the next.
+let marked = { "data-eink-photo": new Map(), "data-eink-scrim": new Map() }, counted = "0 0";
+const fields = new Set(["input", "textarea", "select", "button"]);
+function markLayers() {
+  if (!alive()) return;
+  const found = { "data-eink-photo": new Map(), "data-eink-scrim": new Map() };
+  // A marked backdrop shows our white: take the mark off to read the page's own colour.
+  for (const el of marked["data-eink-scrim"].keys()) el.removeAttribute("data-eink-scrim");
+  for (const el of document.querySelectorAll("body *")) {
+    const style = getComputedStyle(el);
+    if (style.backgroundImage.includes("url(")) {
+      if (fields.has(el.localName) || el.textContent.trim()) continue;
+      const { left, top, right, bottom } = el.getBoundingClientRect();
+      if (right - left >= 48 && bottom - top >= 48 && bottom - top <= 2 * innerHeight) found["data-eink-photo"].set(el, "");
+    } else if (style.position === "fixed") {
+      const [r, g, b, a] = rgba(style.backgroundColor);
+      if (a < 13 || a === 255 || 0.2126 * r + 0.7152 * g + 0.0722 * b >= 100) continue;
+      const [width, height] = inWindow(el.getBoundingClientRect());
+      if (width > 0 && height > 0 && width * height >= innerWidth * innerHeight / 4) found["data-eink-scrim"].set(el, (a / 255).toFixed(2));
+    }
+  }
+  for (const name in found) {
+    for (const el of marked[name].keys()) if (!found[name].has(el)) el.removeAttribute(name);
+    for (const [el, value] of found[name]) if (el.getAttribute(name) !== value) el.setAttribute(name, value);
+  }
+  marked = found;
+  const photos = found["data-eink-photo"].size, scrims = found["data-eink-scrim"].size;
+  if (isTop && `${photos} ${scrims}` !== counted) note(`marked: ${photos} background photos to flip back, ${scrims} backdrops to lighten`);
+  counted = `${photos} ${scrims}`;
 }
 
 // remember: this is how the site looks as a page loads, worth keeping for the next visit. A check
 // after an in-page route change or a theme switch only decides the page as it is now: a dark
 // photo viewer over a light feed mustn't make the site start dark next time. The check 2.5 s
-// after load counts only if the page is still on the address it loaded with.
+// after load counts only if the page is still on the address it loaded with. why: what set it off.
 const loadedAt = location.href;
-function detectSiteTheme(remember = true) {
+function detectSiteTheme(why, remember = true) {
   // Chrome's PDF viewer is dark around a white page: invert it like any light page.
   if (!alive() || !isTop || document.contentType === "application/pdf") return;
-  // Read the page's own colours: our white canvas and filters all key off data-eink.
-  const palette = root.getAttribute("data-eink");
-  let dark;
-  quietly(() => {
-    root.removeAttribute("data-eink");
-    try { dark = pageIsDark(); } finally { if (palette) root.setAttribute("data-eink", palette); }
-  });
+  const points = [];
+  const dark = measure(points);
+  note(`check (${why}): ${verdict(dark, points)}`);
   const key = darkKey();
   checked.add(key);
   decide(dark);
@@ -144,11 +201,11 @@ function detectSiteTheme(remember = true) {
 
 // Single-page apps such as X change routes and switch their own theme without reloading, and may
 // rewrite <html>'s attributes: check again shortly after, at most every half second.
-function recheck() {
+function recheck(why) {
   if (!alive() || pending) return;
   pending = setTimeout(() => {
     pending = 0;
-    if (document.readyState !== "loading") detectSiteTheme(false);
+    if (document.readyState !== "loading") { detectSiteTheme(`page changed: ${why}`, false); markLayers(); }
     apply();
   }, 500);
 }
@@ -170,29 +227,33 @@ let told = false;
 function onMessage(message, sender, reply) {
   if (!alive()) return;
   if (isTop && message === "eink-ping") reply({ site, siteDark });
+  if (isTop && message === "eink-debug") { try { reply(snapshot()); } catch (error) { reply({ error: String(error) }); } }
   if (!isTop && typeof message?.siteDark === "boolean") { told = true; decide(message.siteDark); }
 }
 messages.addListener(onMessage);
 if (!isTop) chrome.runtime.sendMessage("eink-top").then(dark => { if (alive() && !told && typeof dark === "boolean") decide(dark); }, alive);
 // Pages paint over time; check once the DOM is in, at load, once more after that, and when the tab comes back.
-document.addEventListener("DOMContentLoaded", () => detectSiteTheme(), { signal });
+document.addEventListener("DOMContentLoaded", () => { detectSiteTheme("page parsed"); markLayers(); }, { signal });
 addEventListener("load", () => {
   if (!alive()) return;
-  detectSiteTheme();
+  detectSiteTheme("load");
+  markLayers();
   clearTimeout(loadedCheck);
-  loadedCheck = setTimeout(() => detectSiteTheme(), 2500);
+  loadedCheck = setTimeout(() => { detectSiteTheme("2.5 s after load"); markLayers(); }, 2500);
 }, { signal });
-document.addEventListener("visibilitychange", () => { if (!alive() || document.hidden) return; detectSiteTheme(false); }, { signal });
+document.addEventListener("visibilitychange", () => { if (!alive() || document.hidden) return; detectSiteTheme("tab shown", false); }, { signal });
 // And whenever the page changes itself: in-page navigation (pushState, replaceState, back and
 // forward), any attribute on <html> or <body>, where sites switch their theme (class, style,
 // data-bs-theme, data-color-mode and others), a new <body> (Turbo swaps one in), and our own
 // attributes, if the page strips them.
 const watchBody = () => { if (document.body) observer.observe(document.body, { attributes: true }); };
-observer = new MutationObserver(() => { if (!alive()) return; watchBody(); recheck(); });
+const changed = records => [...new Set(records.map(({ type, attributeName, target }) =>
+  type === "childList" ? "children of <html>" : `${attributeName} on <${target.localName}>`))].join(", ") || "<html> or <body>";
+observer = new MutationObserver(records => { if (!alive()) return; watchBody(); recheck(changed(records)); });
 observer.observe(root, { attributes: true, childList: true });
 watchBody();
-window.navigation?.addEventListener("currententrychange", recheck, { signal });
-addEventListener("popstate", recheck, { signal });
+window.navigation?.addEventListener("currententrychange", () => recheck("in-page navigation"), { signal });
+addEventListener("popstate", () => recheck("back or forward"), { signal });
 
 // light.js runs in the page's own world and can't reach the extension, so it asks here for the
 // cross-origin stylesheets it can't read. Trust boundary: the page can send this event too, so
@@ -211,7 +272,38 @@ document.addEventListener("eink-light-fetch", event => {
     answer(typeof text === "string" ? text : "");
     // light.js has just swapped in the copy, which can turn a page that was dark until now light
     // (Brave Search in its Auto theme): check again in the same frame, not after a white flash.
-    if (text) detectSiteTheme(false);
+    if (text) detectSiteTheme("stylesheet copy", false);
   }, () => answer(""));
 }, { signal });
+
+// A Debug capture of this page: its settings and E-ink's decision, the dark-site grid read now,
+// layers fixed over a quarter of the window or more (a dimming backdrop inverts to a light haze
+// under Dark), background images in view with the filter they end up with, and the timeline. The popup formats it.
+const describe = el => el ? el.localName + (el.id ? `#${el.id}` : "") + [...el.classList].slice(0, 3).map(name => `.${name}`).join("") : "Chrome's canvas";
+function snapshot() {
+  const points = [], layers = [], backgrounds = [];
+  const dark = measure(points);
+  for (const el of document.querySelectorAll("body *")) {
+    const style = getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden") continue;
+    const fixed = style.position === "fixed", image = style.backgroundImage.includes("url(");
+    if (!fixed && !image) continue;
+    const box = el.getBoundingClientRect(), [width, height] = inWindow(box);
+    if (width <= 0 || height <= 0) continue;
+    if (image && backgrounds.length < 10) backgrounds.push([describe(el), `${Math.round(box.right - box.left)}×${Math.round(box.bottom - box.top)}`,
+      el.hasAttribute("data-eink-photo") && "marked as a photo", `filter ${style.filter}`].filter(Boolean).join(" · "));
+    if (fixed && layers.length < 10 && width * height >= innerWidth * innerHeight / 4) layers.push([describe(el), `${Math.round(width)}×${Math.round(height)}`,
+      `background ${style.backgroundColor}`, el.hasAttribute("data-eink-scrim") && "marked as a backdrop", `opacity ${style.opacity}`,
+      style.backdropFilter !== "none" && `backdrop-filter ${style.backdropFilter}`, style.filter !== "none" && `filter ${style.filter}`,
+      style.pointerEvents === "none" && "click-through"].filter(Boolean).join(" · "));
+  }
+  const [navigation] = performance.getEntriesByType("navigation");
+  return { url: location.href, site, appearance: night.matches ? "dark" : "light", mode: settings.mode, palette: settings.palette,
+    siteMode: siteMode(settings, site), look: shown, siteDark, remembered: cache[darkKey()], checked: checked.has(darkKey()),
+    scheme: document.querySelector('meta[name="color-scheme"]')?.content ?? null,
+    htmlClass: String(root.className).slice(0, 200), bodyClass: String(document.body?.className ?? "").slice(0, 200),
+    vote: verdict(dark, points), points: points.map(([lightness, el]) => [lightness, describe(el)]), layers, backgrounds, timeline: [...timeline],
+    paint: performance.getEntriesByType("paint").map(entry => `${entry.name} ${Math.round(entry.startTime)} ms`),
+    redirects: navigation?.redirectCount ?? 0, viewport: `${innerWidth}×${innerHeight} at ${devicePixelRatio}x`, stylesheetCopies: relayed };
+}
 })();

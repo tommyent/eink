@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>A menu with a dimming backdrop</title>
+<style>
+  body { margin: 0; padding: 120px 80px; font: 16px system-ui; background: #fff; color: #111; }
+  /* Like Proton's menus: a translucent dark layer fixed over the page below the menu, which clicks pass through. */
+  #scrim { position: fixed; inset: 400px 0 0; background: rgb(0 0 0 / 0.5); pointer-events: none; }
+  #toast { position: fixed; right: 16px; bottom: 16px; padding: 8px 12px; background: #333; color: #fff; }
+</style>
+</head>
+<body>
+<h1>Menu open</h1>
+<p>The page below the menu is dimmed by a fixed backdrop.</p>
+<div id="scrim"></div>
+<div id="toast">Saved</div>
+</body>
+</html>

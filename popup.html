@@ -9,35 +9,66 @@
   <body>
     <main>
       <fieldset id="controls" disabled>
-        <!-- The product name labels its own On, Off and Auto switch. -->
-        <fieldset class="row mode" role="radiogroup" aria-labelledby="mode-legend" aria-describedby="caption">
-          <legend id="mode-legend"><img src="icons/icon-48.png" alt="" width="24" height="24"><h1>E-ink</h1></legend>
+        <h1 id="site-name">E-ink</h1>
+        <p id="caption"></p>
+        <fieldset id="site-row" class="row" role="radiogroup" aria-labelledby="site-legend" aria-describedby="site-name caption" disabled>
+          <legend id="site-legend">This site</legend>
+          <div class="segments">
+            <label><input type="radio" name="site" value="default"><span>Use default</span></label>
+            <label><input type="radio" name="site" value="on"><span>On</span></label>
+            <label><input type="radio" name="site" value="off"><span>Off</span></label>
+          </div>
+        </fieldset>
+        <fieldset class="row" role="radiogroup" aria-labelledby="mode-legend">
+          <legend id="mode-legend">Default</legend>
           <div class="segments">
             <label><input type="radio" name="mode" value="on"><span>On</span></label>
             <label><input type="radio" name="mode" value="off"><span>Off</span></label>
             <label><input type="radio" name="mode" value="auto"><span>Auto</span></label>
           </div>
         </fieldset>
-        <p id="caption"></p>
-        <fieldset id="palette-row" class="row" role="radiogroup" aria-labelledby="palette-legend">
+        <fieldset class="row" role="radiogroup" aria-labelledby="palette-legend">
           <legend id="palette-legend">Palette</legend>
           <div class="segments">
             <label><input type="radio" name="palette" value="warm"><span>Warm</span></label>
             <label><input type="radio" name="palette" value="dark"><span>Dark</span></label>
           </div>
         </fieldset>
-        <fieldset id="site-row" class="row" role="radiogroup" aria-labelledby="site-legend" aria-describedby="site-name" disabled>
-          <legend id="site-legend">This site</legend>
-          <div class="segments">
-            <label><input type="radio" name="site" value="on"><span>On</span></label>
-            <label><input type="radio" name="site" value="off"><span>Off</span></label>
-          </div>
-        </fieldset>
-        <p id="site-name" class="hint"></p>
       </fieldset>
       <p id="theme-note" class="hint" hidden>This site's own dark theme is on; the palettes are adjusted for it.</p>
+      <details id="debug-menu">
+        <summary>Debug <span id="debug-state">Off</span></summary>
+        <fieldset id="debug-row" class="row" role="radiogroup" aria-labelledby="debug-legend">
+          <legend id="debug-legend">Captures</legend>
+          <div class="segments">
+            <label><input type="radio" name="debug" value="on"><span>On</span></label>
+            <label><input type="radio" name="debug" value="off" checked><span>Off</span></label>
+          </div>
+        </fieldset>
+        <section id="debug" aria-label="Debug captures" hidden>
+          <p class="buttons">
+            <button type="button" id="capture">Capture</button>
+            <button type="button" id="copy">Copy</button>
+            <button type="button" id="copy-shot">Copy screenshot</button>
+          </p>
+          <p class="buttons"><button type="button" id="clear">Clear all</button></p>
+          <textarea id="note" rows="2" placeholder="What went wrong?" aria-label="What went wrong?"></textarea>
+          <p class="buttons"><button type="button" id="download">Download all</button></p>
+          <p id="shortcut" class="hint"></p>
+          <ol id="captures"></ol>
+        </section>
+      </details>
+      <template id="capture-item">
+        <li>
+          <p class="title"></p>
+          <p class="hint summary"></p>
+          <details><summary>Details</summary><pre></pre></details>
+        </li>
+      </template>
       <p id="status" role="status" aria-live="polite"></p>
     </main>
+    <script src="settings.js"></script>
     <script src="popup.js"></script>
+    <script src="debug.js"></script>
   </body>
 </html>

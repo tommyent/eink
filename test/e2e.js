@@ -136,7 +136,7 @@ const hex = rgb => "#" + rgb.map(v => v.toString(16).padStart(2, "0")).join("");
   }
 
   const popup = await context.newPage();
-  await popup.setViewportSize({ width: 296, height: 400 });
+  await popup.setViewportSize({ width: 300, height: 400 });
   // The popup asks the active tab, but here it is a tab itself: point it at the newest tab whose
   // page answers for the site named in the popup URL's hash, or with "blocked", that doesn't answer.
   await popup.addInitScript(() => {
@@ -160,14 +160,15 @@ const hex = rgb => "#" + rgb.map(v => v.toString(16).padStart(2, "0")).join("");
   // Auto: plain Gmail by day, e-ink by night, switching live with no reload.
   await mac("light");
   await gmail.goto(inbox);
+  await aim("mail.google.com");
   await gmail.focus("#subject");
   await new Promise(resolve => setTimeout(resolve, 300));
   assert.equal(await filter(), "none", "Auto is plain by day");
-  await captionIs("Now: Day (Auto) · Sites as usual");
+  await captionIs("Off · Auto (light mode)");
   await gmail.screenshot({ path: path.join(shots, "auto-day.png") });
   await mac("dark");
   await palette("dark");
-  await captionIs("Now: Night (Auto) · Dark e-ink");
+  await captionIs("Dark e-ink · Auto (dark mode)");
   // Photos flip back; Gmail's UI images (wordmark, sprites) stay inverted with the page.
   assert.deepEqual(await gmail.evaluate(() => ["https://ssl.gstatic.com/ui/v1/icons/mail/rfr/logo_gmail_lockup_default_1x_r7.png",
     "https://mail.google.com/mail/images/cleardot.gif", "https://example.com/photo.jpg"].map(src => {
@@ -193,7 +194,7 @@ const hex = rgb => "#" + rgb.map(v => v.toString(16).padStart(2, "0")).join("");
   await choose("mode", "on");
   await mac("light");
   await palette("warm");
-  await captionIs("Now: On · Warm paper");
+  await captionIs("Warm paper · Default");
   await checkGmail("on-warm", "warm");
   await choose("palette", "dark");
   await palette("dark");
@@ -201,13 +202,13 @@ const hex = rgb => "#" + rgb.map(v => v.toString(16).padStart(2, "0")).join("");
   await choose("palette", "warm");
   await palette("warm");
 
-  // Off: Gmail back to normal in both appearances, palette row disabled.
+  // Default Off: Gmail back to normal in both appearances, palette still available.
   await choose("mode", "off");
   await unstyled();
   await mac("dark");
   await unstyled();
-  assert.equal(await popup.isDisabled("input[name=palette][value=dark]"), true, "palette disabled while off");
-  await captionIs("Now: Off · Sites as usual");
+  assert.equal(await popup.isEnabled("input[name=palette][value=dark]"), true);
+  await captionIs("Off · Default");
   await gmail.screenshot({ path: path.join(shots, "off.png") });
   await popup.locator("body").screenshot({ path: path.join(shots, "popup-off.png") });
 
@@ -249,7 +250,7 @@ const hex = rgb => "#" + rgb.map(v => v.toString(16).padStart(2, "0")).join("");
     + `<stop offset="1" stop-color="#fff"/></linearGradient></defs><rect width="300" height="200" fill="url(#g)"/><rect y="80" width="300" height="40" fill="#f0c040"/></svg>`;
   const images = { "/light.svg": svg("#ffffff"), "/dark.svg": svg("#000000"), "/photo.svg": photo,
     "/product.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="226" height="226"><rect width="226" height="226" fill="#f0c040"/></svg>' };
-  const pages = ["/force.html", "/saved-dark.html", "/plain.html", "/fullscreen.html", "/oklch.html", "/theme.html", "/auto-theme.html", "/account-theme.html", "/picture.html"];
+  const pages = ["/force.html", "/saved-dark.html", "/plain.html", "/fullscreen.html", "/oklch.html", "/theme.html", "/auto-theme.html", "/account-theme.html", "/picture.html", "/overlay.html"];
   await context.route("https://sites.test/**", route => {
     const { pathname } = new URL(route.request().url());
     if (["/account-dark.css", "/account-light.css"].includes(pathname)) return route.fulfill({ contentType: "text/css", body: fs.readFileSync(path.join(__dirname, pathname), "utf8") });
@@ -275,7 +276,7 @@ const hex = rgb => "#" + rgb.map(v => v.toString(16).padStart(2, "0")).join("");
     throw new Error(`light.js is never registered ${what}: ${JSON.stringify(await lightRegistered())}`);
   };
   // Chrome can leave out an empty excludeMatches.
-  const everywhere = light => light && !light.excludeMatches?.length;
+  const everywhere = light => light?.matches.includes("<all_urls>") && !light.excludeMatches?.length;
   await registration(light => light, "at all");
   const site = await context.newPage();
   await site.setViewportSize({ width: 1280, height: 800 });
@@ -297,14 +298,18 @@ const hex = rgb => "#" + rgb.map(v => v.toString(16).padStart(2, "0")).join("");
     }));
     console.log(`picture ${look} sizes: ${JSON.stringify(sizes)}`);
     for (const { id, image, container } of sizes) assert.deepEqual(image, container, `${id} image fills its containing block under ${look}`);
+    await site.waitForSelector("#stylesheet[data-eink-photo]");
     const colours = [];
-    for (const id of ["plain", "picture", "background"]) {
+    for (const id of ["plain", "picture", "background", "stylesheet", "icon"]) {
       const box = await site.locator(`#${id}`).boundingBox();
       colours.push(await pixel(site, Math.round(box.x + box.width / 2), Math.round(box.y + box.height / 2)));
     }
     console.log(`picture ${look} pixels: ${colours.map(hex).join(" / ")}`);
     assert.deepEqual(colours[1], colours[0], "picture image has the same tones as the plain image");
     assert.deepEqual(colours[2], colours[0], "picture inside a filtered background is not inverted twice");
+    assert.deepEqual(colours[3], colours[0], "a photo drawn as a stylesheet background flips back like the image");
+    assert.notDeepEqual(colours[4], colours[0], "a 24 px icon drawn that way stays with the page");
+    assert.equal(await site.locator("#icon").evaluate(el => el.hasAttribute("data-eink-photo")), false);
     const expected = look === "dark" ? [146, 146, 146] : [204, 192, 171];
     assert.ok(colours[0].every((v, i) => Math.abs(v - expected[i]) <= 2), "Dark dims the product photo; Warm keeps its existing tones");
     assert.equal(await site.locator("#picture img").evaluate(el => getComputedStyle(el).filter), look === "dark" ? "brightness(0.8) invert(1)" : "invert(1)");
@@ -318,6 +323,10 @@ const hex = rgb => "#" + rgb.map(v => v.toString(16).padStart(2, "0")).join("");
       assert.deepEqual(await pixel(site, Math.round(box.x + box.width / 2), Math.round(box.y + box.height / 2)), colours[0],
         `framed ${id} is flipped exactly once`);
     }
+    await frame.waitForSelector("#stylesheet[data-eink-photo]");
+    const framed = await frame.locator("#stylesheet").boundingBox();
+    assert.deepEqual(await pixel(site, Math.round(framed.x + framed.width / 2), Math.round(framed.y + framed.height / 2)), colours[0],
+      "a framed stylesheet photo is flipped exactly once");
     await site.screenshot({ path: path.join(shots, `picture-${look}.png`) });
   }
   await choose("palette", "dark");
@@ -341,18 +350,49 @@ const hex = rgb => "#" + rgb.map(v => v.toString(16).padStart(2, "0")).join("");
   await aim("sites.test");
   await popup.waitForSelector("#site-row:not([disabled])");
   assert.equal(await popup.textContent("#site-name"), "sites.test");
-  assert.equal(await selected("site"), "on");
-  await popup.locator("body").screenshot({ path: path.join(shots, "popup-site-on.png") });
+  assert.equal(await selected("site"), "default");
   await choose("site", "off");
   await site.waitForFunction(() => !document.documentElement.hasAttribute("data-eink"));
   assert.equal(await siteFilter(), "none");
-  await captionIs("Now: Night (Auto) · This site as usual");
+  await captionIs("Off for this site");
   await registration(light => light?.excludeMatches?.includes("*://sites.test/*"), "without sites.test");
   await popup.locator("body").screenshot({ path: path.join(shots, "popup-site-off.png") });
+  await choose("mode", "off");
+  await unstyled();
+  await registration(light => !light, "nowhere with no On sites");
   await choose("site", "on");
   await siteEink("dark");
-  assert.deepEqual(await popup.evaluate(async () => (await chrome.storage.sync.get("off")).off), []);
+  await captionIs("Dark e-ink · On for this site");
+  await registration(light => light?.matches.length === 1 && light.matches[0] === "*://sites.test/*", "only on sites.test");
+  await site.reload();
+  await siteEink("dark");
+  assert.equal(await site.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches), false);
+  await gmail.reload();
+  await unstyled();
+  assert.equal(await gmail.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches), true);
+  await popup.reload();
+  await popup.waitForSelector("#site-row:not([disabled])");
+  await captionIs("Dark e-ink · On for this site");
+  assert.equal(await selected("mode"), "off");
+  assert.equal(await selected("site"), "on");
+  await popup.locator("body").screenshot({ path: path.join(shots, "popup-site-on.png") });
+  await choose("palette", "warm");
+  await siteEink("warm");
+  await choose("palette", "dark");
+  await siteEink("dark");
+  await mac("light");
+  await site.emulateMedia({ colorScheme: "light" });
+  await choose("mode", "auto");
   await registration(everywhere, "everywhere again");
+  await siteEink("dark");
+  await captionIs("Dark e-ink · On for this site");
+  await choose("site", "default");
+  await site.waitForFunction(() => !document.documentElement.hasAttribute("data-eink"));
+  await captionIs("Off · Auto (light mode)");
+  await mac("dark");
+  await site.emulateMedia({ colorScheme: "dark" });
+  await siteEink("dark");
+  await captionIs("Dark e-ink · Auto (dark mode)");
 
   // Hosts with unusual match patterns are switched off too: an IPv6 address, which
   // location.hostname gives in brackets, and a name with an underscore.
@@ -372,7 +412,7 @@ const hex = rgb => "#" + rgb.map(v => v.toString(16).padStart(2, "0")).join("");
   const blocked = await context.newPage();
   await blocked.goto("chrome://version");
   await aim("blocked");
-  await popup.waitForFunction(() => document.querySelector("#site-name").textContent.startsWith("Chrome doesn't"));
+  await popup.waitForFunction(() => document.querySelector("#caption").textContent.startsWith("Chrome doesn't"));
   assert.equal(await popup.isDisabled("input[name=site][value=off]"), true);
   await popup.locator("body").screenshot({ path: path.join(shots, "popup-blocked.png") });
   await blocked.close();
@@ -440,7 +480,7 @@ const hex = rgb => "#" + rgb.map(v => v.toString(16).padStart(2, "0")).join("");
     await site.waitForFunction(() => !document.documentElement.hasAttribute("data-eink"));
     assert.deepEqual(await pixel(site, 640, 700), [13, 17, 23]);
     assert.deepEqual(await swatch("#link"), [88, 166, 255]);
-    await choose("site", "on");
+    await choose("site", "default");
     await siteEink(look);
     assert.deepEqual(await swatch("#link"), colours.link);
   }
@@ -640,6 +680,111 @@ const hex = rgb => "#" + rgb.map(v => v.toString(16).padStart(2, "0")).join("");
     setTimeout(() => { watch.disconnect(); resolve(changes); }, 2000);
   })), 0, "nothing rewrites <html> while the page is idle");
   assert.ok(await lightRegistered(), "light.js stays registered in Auto");
+
+  // Debug: a capture of what E-ink saw on a light page with a dimming backdrop fixed over its lower
+  // half, as Proton's menus have; a note saved as typed; the report and the screenshot to copy; and
+  // Clear all. Download all needs the optional downloads permission, whose prompt nobody can answer
+  // in headless Chrome.
+  const captures = () => popup.evaluate(async () => {
+    const keys = (await chrome.storage.local.getKeys()).filter(key => key.startsWith("capture:"));
+    return Object.values(await chrome.storage.local.get(keys)).sort((a, b) => a.id - b.id);
+  });
+  // Polled from here, as registration() is: storage and the badge change after the click returns.
+  const eventually = async (read, want, what) => {
+    let got;
+    for (let i = 0; i < 30; i++) {
+      if (JSON.stringify(got = await read()) === JSON.stringify(want)) return;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.deepEqual(got, want, what);
+  };
+  const badgeText = () => popup.evaluate(() => chrome.action.getBadgeText({}));
+  await site.goto("https://sites.test/overlay.html");
+  await siteEink("dark");
+  await site.waitForFunction(() => performance.now() > 3000);
+  // The backdrop is marked with its alpha and turns white at it, so the inversion doesn't light up the page under it.
+  assert.equal(await site.locator("#scrim").getAttribute("data-eink-scrim"), "0.50");
+  assert.equal(await site.locator("#scrim").evaluate(el => getComputedStyle(el).backgroundColor), "rgba(255, 255, 255, 0.5)");
+  // A check after a page change still reads the backdrop's own colour under our white.
+  await site.evaluate(() => { document.body.dataset.menu = "open"; });
+  await site.waitForTimeout(800);
+  assert.equal(await site.locator("#scrim").getAttribute("data-eink-scrim"), "0.50", "the backdrop stays marked after the next check");
+  const [aboveScrim, underScrim] = [await pixel(site, 640, 300), await pixel(site, 640, 600)];
+  assert.ok(Math.abs(luminance(underScrim) - luminance(aboveScrim)) < 0.01, `the page under the backdrop (${hex(underScrim)}) is as dark as above it (${hex(aboveScrim)})`);
+  await aim("sites.test");
+  assert.equal(await popup.isHidden("#debug-row"), true, "Debug starts collapsed");
+  await popup.click("#debug-menu > summary");
+  assert.equal(await popup.isHidden("#debug"), true, "Debug starts off");
+  await choose("debug", "on");
+  await popup.waitForSelector("#debug:not([hidden])");
+  await popup.click("#debug-menu > summary");
+  assert.equal(await popup.textContent("#debug-state"), "On");
+  assert.equal(await popup.isHidden("#capture"), true);
+  await popup.click("#debug-menu > summary");
+  // The screenshot is of the tab in front: the site, not the popup opened as a tab here.
+  await site.bringToFront();
+  await popup.evaluate(() => document.querySelector("#capture").click());
+  await eventually(async () => (await captures()).length, 1, "one capture");
+  await popup.bringToFront();
+  await popup.waitForSelector("#captures li");
+  const [capture] = await captures();
+  assert.equal(capture.url, "https://sites.test/overlay.html");
+  assert.deepEqual([capture.page.look, capture.page.siteDark, capture.page.mode, capture.page.palette], ["dark", false, "auto", "dark"]);
+  assert.equal(capture.page.layers.length, 1, "the backdrop is listed, the small toast isn't");
+  assert.match(capture.page.layers[0], /^div#scrim · 1280×400 · background rgba\(255, 255, 255, 0\.5\) · marked as a backdrop · opacity 1 · click-through$/);
+  assert.deepEqual(capture.page.backgrounds, []);
+  assert.ok(capture.page.timeline.some(event => / ms: marked: 0 background photos to flip back, 1 backdrops to lighten$/.test(event)));
+  assert.ok(capture.page.timeline.some(event => / ms: e-ink dark$/.test(event)), "the timeline says when e-ink applied");
+  assert.ok(capture.page.timeline.some(event => / ms: check \(load\): light, 0 of 12 points dark$/.test(event)), "and each check, with its cause");
+  assert.ok(capture.page.paint.some(entry => /^first-paint \d+ ms$/.test(entry)));
+  // The screenshot is the tab as E-ink draws it: the white page dark above the backdrop.
+  assert.equal(capture.shot, true);
+  const shot = await popup.evaluate(async id => (await chrome.storage.local.get(`shot:${id}`))[`shot:${id}`], capture.id);
+  const [shotWidth, corner] = await decoder.evaluate(async src => {
+    const img = new Image(); img.src = src; await img.decode();
+    const canvas = new OffscreenCanvas(img.width, img.height), ctx = canvas.getContext("2d");
+    ctx.drawImage(img, 0, 0);
+    return [img.width, [...ctx.getImageData(20, 20, 1, 1).data.slice(0, 3)]];
+  }, shot);
+  assert.ok(shotWidth <= 1280, `screenshot ${shotWidth} px wide`);
+  assert.ok(luminance(corner) < 0.05, `the screenshot shows the page under Dark (${hex(corner)})`);
+  await eventually(badgeText, "1", "the badge counts the capture");
+  // The note is saved as typed, because the popup closes when the page is clicked.
+  await popup.fill("#note", "The backdrop turns the page light.");
+  await eventually(() => popup.evaluate(async () => (await chrome.storage.local.get("debug-note"))["debug-note"]), "The backdrop turns the page light.", "the note is saved");
+  await popup.evaluate(() => {
+    window.copied = []; navigator.clipboard.writeText = async text => { window.copied.push(text); };
+    navigator.clipboard.write = async ([item]) => { window.copied.push(await item.getType("image/png")); };
+  });
+  assert.equal(await popup.textContent("#copy"), "Copy");
+  await popup.click("#copy");
+  const [copied] = await popup.evaluate(() => window.copied);
+  for (const part of ["# E-ink debug report\n\nE-ink ", "\n\nWhat went wrong: The backdrop turns the page light.\n\n## Capture 1 · ", "https://sites.test/overlay.html",
+    "- Settings: default auto · palette dark · this site default · Mac appearance dark", "  - row 1, column 1: lightness 255 of 255, ",
+    "  - div#scrim · 1280×400", "- Background images in view: none"]) assert.ok(copied.includes(part), `the report has ${JSON.stringify(part)}`);
+  assert.ok(!copied.includes("Screenshot"), "copied text names no screenshot file");
+  assert.equal(await popup.textContent("#status"), "Copied 1 capture as text. Paste it, then Copy screenshot.");
+  // Copy screenshot puts the newest capture's screenshot on the clipboard as a PNG, at its own size.
+  await popup.click("#copy-shot");
+  await popup.waitForFunction(() => window.copied.length === 2);
+  assert.equal(await popup.evaluate(async () => `${window.copied[1].type} ${(await createImageBitmap(window.copied[1])).width}`), `image/png ${shotWidth}`);
+  assert.equal(await popup.textContent("#status"), "Copied the screenshot.");
+  await popup.locator("body").screenshot({ path: path.join(shots, "popup-debug.png") });
+  // Clear all asks in the button first, then removes every capture, screenshot and the note.
+  await popup.click("#clear");
+  assert.equal(await popup.textContent("#clear"), "Clear 1 capture?");
+  assert.equal((await captures()).length, 1);
+  await popup.click("#clear");
+  await eventually(captures, [], "Clear all removes the captures");
+  await popup.waitForFunction(() => !document.querySelector("#captures li"));
+  assert.equal(await popup.evaluate(async id => Object.keys(await chrome.storage.local.get([`shot:${id}`, "debug-note"])).length, capture.id), 0, "and the screenshot and the note");
+  assert.equal(await popup.inputValue("#note"), "");
+  assert.equal(await popup.isDisabled("#copy-shot"), true);
+  await eventually(badgeText, "", "and the badge");
+  await choose("debug", "off");
+  await popup.waitForSelector("#debug", { state: "hidden" });
+  assert.equal(await popup.evaluate(async () => (await chrome.storage.local.get("debug")).debug), "off");
+  console.log("debug: capture with screenshot, layers and timeline; note, copy, copy screenshot and clear all");
 
   // Reload only this isolated test extension, then wake its old scripts in the still-open page.
   const client = await context.newCDPSession(site), worlds = [], orphanErrors = [];
