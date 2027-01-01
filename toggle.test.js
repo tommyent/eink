@@ -116,7 +116,10 @@ function content({ night = false, backgrounds = lightPage, pageAt, frame = false
     change: (changes, area = "sync") => chromeStorage.listeners.forEach(listener => listener(changes, area)),
     // The page navigating in place, changing <html> or <body>, or stripping one of our attributes.
     navigate: () => navigation.forEach(listener => listener()), popstate: () => events.popstate(),
-    pageChanges: (records = []) => observers[0].callback(records), strip: name => { delete attributes[name]; observers[0].callback([]); },
+    click: () => events.click(), escape: () => events.keydown({ key: "Escape" }),
+    pageChanges: (records = []) => observers[0].callback(records),
+    bodyChanges: (records = [{ addedNodes: [{ nodeType: 1 }], removedNodes: [] }]) => { if (!observers[1].disconnected) observers[1].callback(records); },
+    strip: name => { delete attributes[name]; observers[0].callback([]); },
     pendingTimers: () => timers.size + frames.size, silenced: () => observers[0].dropped, location: sandbox.location,
     invalidate: () => { delete sandbox.chrome.runtime; delete sandbox.chrome.storage; },
     invalidateId: () => { delete sandbox.chrome.runtime.id; },
@@ -136,7 +139,7 @@ test("orphaned content scripts stop every observer, listener and timer without c
   for (const trigger of ["appearance", "mutation", "timer", "message", "route", "load", "visibilitychange", "eink-light-fetch"]) {
     const s = content({ night: true }); await settled();
     s.ready(); s.load(); s.load(); s.navigate(); await settled();
-    assert.equal(s.pendingTimers(), 2, "repeated load events retain only one delayed load check");
+    assert.equal(s.pendingTimers(), 3, "repeated load events retain only one delayed load check plus one route frame and transition window");
     const callbacks = s.callbacks(), reads = s.filteredReads.length;
     s.invalidate();
     if (trigger === "appearance") s.setNight(false);
@@ -247,7 +250,7 @@ const css = (body, type = "text/css; charset=utf-8", extra = {}) => ({ ok: true,
   headers: { get: name => ({ "content-type": type, ...extra })[name] ?? null }, body: [new TextEncoder().encode(body)], text: async () => body });
 
 // page: what the page in the active tab answers, or nothing where E-ink can't run.
-function popup({ night = false, page, ...options } = {}) {
+function popup({ night = false, page, url = "https://example.com/", injectPage, injectFails = false, ...options } = {}) {
   const element = extra => ({ disabled: true, hidden: true, textContent: "", handlers: {}, ...extra,
     addEventListener(name, handler) { this.handlers[name] = handler; } });
   const ids = Object.fromEntries(["#controls", "#site-row", "#site-name", "#caption", "#status", "#theme-note"]
@@ -255,19 +258,29 @@ function popup({ night = false, page, ...options } = {}) {
   const radios = [["mode", "on"], ["mode", "off"], ["mode", "auto"], ["palette", "warm"], ["palette", "dark"], ["site", "default"], ["site", "on"], ["site", "off"]]
     .map(([name, value]) => element({ name, value, checked: false }));
   const root = { dataset: {} };
-  const chromeStorage = storage(options), mac = appearance(night);
+  const chromeStorage = storage(options), mac = appearance(night), injected = [];
+  let live = page;
   vm.runInNewContext(settingsScript + fs.readFileSync(`${__dirname}/popup.js`, "utf8"), {
     matchMedia: mac.matchMedia,
     document: { querySelector: selector => ids[selector], querySelectorAll: () => radios, documentElement: root },
-    chrome: { storage: chromeStorage, tabs: {
-      query: async () => [{ id: 7 }],
-      sendMessage: async (tabId, message, options) => {
-        assert.equal(JSON.stringify([tabId, message, options]), JSON.stringify([7, "eink-ping", { frameId: 0 }]));
-        if (!page) throw new Error("Could not establish connection. Receiving end does not exist.");
-        return page;
-      } } }
+    chrome: { storage: chromeStorage,
+      scripting: {
+        insertCSS: async call => { injected.push({ kind: "css", ...call }); },
+        executeScript: async call => {
+          injected.push({ kind: "js", ...call });
+          if (injectFails || !injectPage) throw new Error("Cannot access contents of url");
+          live = injectPage;
+        }
+      },
+      tabs: {
+        query: async () => [{ id: 7, url }],
+        sendMessage: async (tabId, message, options) => {
+          assert.equal(JSON.stringify([tabId, message, options]), JSON.stringify([7, "eink-ping", { frameId: 0 }]));
+          if (!live) throw new Error("Could not establish connection. Receiving end does not exist.");
+          return live;
+        } } }
   });
-  return { ids, root, writes: chromeStorage.writes, setNight: mac.setNight,
+  return { ids, root, writes: chromeStorage.writes, injected, setNight: mac.setNight,
     caption: () => ids["#caption"].textContent,
     selected: name => radios.find(radio => radio.name === name && radio.checked)?.value,
     choose: (name, value) => ids["#controls"].handlers.change({ target: { name, value } }) };
@@ -398,15 +411,28 @@ test("an in-page route change or theme switch makes the page check again, withou
   // A photo viewer opens over a black backdrop with pushState: checked before the next paint.
   viewerOpen = true;
   s.navigate(); s.navigate();
-  assert.equal(s.pendingTimers(), 1, "one check for a burst of changes");
+  assert.equal(s.pendingTimers(), 2, "one frame check and one transition window for a burst of navigations");
   assert.equal(s.siteDark(), false);
   s.tick(); await settled();
   assert.equal(s.siteDark(), true, "the black viewer is dark anyway");
   assert.equal(s.palette(), "dark");
-  // Back to the feed with the browser's back button, then a theme switch on <body>.
+  // Back to the feed with the browser's back button, then an async modal mounted inside <body>
+  // after pushState's first frame (as X's React photo viewer does without mutating <html>/<body>).
   viewerOpen = false;
   s.popstate(); s.tick(); await settled();
   assert.equal(s.siteDark(), false);
+  s.navigate(); s.tickFrame();
+  assert.equal(s.siteDark(), false, "modal not mounted yet on pushState's first frame");
+  viewerOpen = true;
+  s.bodyChanges();
+  assert.equal(s.siteDark(), true, "async modal mount inside <body> flips siteDark immediately before paint");
+  s.tick(); await settled();
+  assert.equal(s.resources().observers, 1, "transition observer disconnects after its window");
+  s.escape();
+  viewerOpen = false;
+  s.bodyChanges();
+  assert.equal(s.siteDark(), false, "modal unmount on Escape clears siteDark immediately before paint");
+  s.tick(); await settled();
   viewerOpen = true;
   s.pageChanges(); s.tick(); await settled();
   assert.equal(s.siteDark(), true);
@@ -710,8 +736,20 @@ test("a failed site save restores the old exclusion and the effective status", a
   assert.match(s.ids["#status"].textContent, /Could not save/);
 });
 
-test("popup disables This site where the page can't answer", async () => {
-  const blocked = popup(); await settled();
+test("popup re-injects E-ink into already-open web tabs after reload, and stays disabled on restricted pages", async () => {
+  const recovered = popup({ url: "https://x.com/home", injectPage: { site: "x.com", siteDark: false }, stored: { mode: "off", on: ["x.com"] } });
+  await settled();
+  assert.equal(recovered.injected.length, 2, "injects eink.css and settings.js+content.js");
+  assert.equal(recovered.ids["#site-row"].disabled, false);
+  assert.equal(recovered.ids["#site-name"].textContent, "x.com");
+  assert.equal(recovered.selected("site"), "on");
+  await recovered.choose("site", "off");
+  assert.equal(recovered.caption(), "Off for this site");
+  const chromePage = popup({ url: "chrome://extensions/" }); await settled();
+  assert.equal(chromePage.injected.length, 0, "does not attempt injection on chrome:// pages");
+  assert.equal(chromePage.ids["#site-row"].disabled, true);
+  assert.match(chromePage.caption(), /Chrome doesn't let extensions change this page/);
+  const blocked = popup({ url: "https://chromewebstore.google.com/", injectFails: true }); await settled();
   assert.equal(blocked.ids["#site-row"].disabled, true); assert.equal(blocked.selected("site"), undefined);
   assert.match(blocked.caption(), /Chrome doesn't let extensions change this page/);
   const local = popup({ page: { site: "", siteDark: false } }); await settled();

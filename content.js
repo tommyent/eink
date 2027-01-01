@@ -1,20 +1,26 @@
 // eink.css is always injected but only applies while <html> carries data-eink="warm|dark" (the top
 // page) or data-eink-frame (a frame inside an inverted page).
 (() => {
-if (!chrome.runtime?.id) return;
+if (!chrome.runtime?.id || window.__eink) return;
+window.__eink = true;
 const controller = new AbortController();
 const { signal } = controller;
 const storageChanges = chrome.storage.onChanged, messages = chrome.runtime.onMessage;
-let stopped = false, observer = null, frame = 0, pending = 0, loadedCheck = 0, burst = 0, queued = "";
+let stopped = false, observer = null, transition = null, frame = 0, paintFrame = 0, pending = 0, loadedCheck = 0, transitionTimer = 0, layerTimer = 0;
+let burst = 0, queued = "", checkedFrame = false, dirty = "", sawTransition = false;
 function alive() {
   if (stopped) return false;
   if (chrome.runtime?.id) return true;
   stopped = true;
   observer?.disconnect();
+  transition?.disconnect();
   controller.abort();
   cancelAnimationFrame(frame);
+  cancelAnimationFrame(paintFrame);
   clearTimeout(pending);
   clearTimeout(loadedCheck);
+  clearTimeout(transitionTimer);
+  clearTimeout(layerTimer);
   // Chrome can reject listener removal after reload, even through the saved event objects.
   for (const [event, listener] of [[storageChanges, onStorage], [messages, onMessage]]) {
     try { event.removeListener(listener); } catch {}
@@ -40,7 +46,8 @@ const site = isTop ? location.hostname : hostOf(ancestors[ancestors.length - 1])
 // Whether the site is dark anyway. The answer a top page gets when it loads is remembered per site
 // and appearance, so the next visit starts right. Frames follow their own top page live, through
 // bg.js, not the remembered answer, which another tab of the site may have written.
-let siteDark = false, shown = "off", active = false, missed = null, asked = false;
+const alreadyLoaded = document.readyState === "complete" && performance.getEntriesByType("navigation")?.[0]?.loadEventEnd > 0;
+let siteDark = false, shown = "off", active = false, missed = alreadyLoaded ? "load" : null, asked = false;
 const darkKey = () => `dark:${site}:${night.matches ? "dark" : "light"}`;
 const cache = {}, reads = {}, checked = new Set();
 const readCache = key => reads[key] ??= chrome.storage.local.get(key).then(values => { if (alive()) cache[key] = values[key]; }, () => {});
@@ -54,6 +61,7 @@ function apply(values = {}, initial = false) {
   for (const key in defaults) if (key in values) settings[key] = values[key] ?? defaults[key];
   const wasActive = active;
   active = isActive(settings.mode, siteMode(settings, site), night.matches);
+  const hadStale = initial && !active && (isTop ? root.getAttribute("data-eink") !== null : root.getAttribute("data-eink-frame") !== null);
   const palette = settings.palette === "warm" ? "warm" : "dark";
   quietly(() => {
     if (!isTop) {
@@ -74,7 +82,7 @@ function apply(values = {}, initial = false) {
     watch();
     askTop();
     if (missed || (!initial && document.readyState !== "loading")) {
-      const why = initial ? missed : "enabled", wasLoad = initial && missed === "load";
+      const why = initial ? missed : "enabled", wasLoad = initial && missed === "load" && !alreadyLoaded;
       missed = null;
       detectSiteTheme(why, initial);
       markLayers();
@@ -83,13 +91,14 @@ function apply(values = {}, initial = false) {
         loadedCheck = setTimeout(() => { detectSiteTheme("2.5 s after load"); markLayers(); }, 2500);
       }
     } else recall();
-  } else if (!active && wasActive) {
+  } else if (!active && (wasActive || hadStale)) {
     observer?.disconnect();
+    stopTransition();
     cancelAnimationFrame(frame); frame = 0;
     clearTimeout(pending); pending = 0;
     clearTimeout(loadedCheck); loadedCheck = 0;
     burst = 0; queued = "";
-    clearMarks();
+    clearMarks(hadStale);
   }
 }
 
@@ -174,10 +183,11 @@ const inWindow = box => [Math.min(box.right, innerWidth) - Math.max(box.left, 0)
 // marked at the next.
 let marked = { "data-eink-photo": new Map(), "data-eink-scrim": new Map() }, counted = "0 0";
 const fields = new Set(["input", "textarea", "select", "button"]);
-function clearMarks() {
+function clearMarks(stale = false) {
   for (const name in marked) {
     for (const el of marked[name].keys()) el.removeAttribute(name);
     marked[name].clear();
+    if (stale) for (const el of document.querySelectorAll(`[${name}]`)) el.removeAttribute(name);
   }
   counted = "0 0";
 }
@@ -231,9 +241,54 @@ function detectSiteTheme(why, remember = true) {
   });
 }
 
-// Single-page apps such as X change routes and switch their own theme without reloading, and may
-// rewrite <html>'s attributes. Check before the next paint so overlays and route changes don't
-// flash, allowing one quick follow-up frame, then coalesce bursts to at most once every half second.
+// Single-page apps such as X change routes and mount full-view modals asynchronously inside <body>,
+// or rewrite <html>'s attributes. Check before paint so overlays and route changes don't flash:
+// during a brief transition window after navigation/click/Escape, watch <body> for added/removed
+// elements and check in the microtask (at most once per frame) before Chrome paints.
+function stopTransition() {
+  transition?.disconnect();
+  cancelAnimationFrame(paintFrame); paintFrame = 0;
+  clearTimeout(transitionTimer); transitionTimer = 0;
+  clearTimeout(layerTimer); layerTimer = 0;
+  checkedFrame = false; dirty = ""; sawTransition = false;
+}
+function checkBeforePaint(why) {
+  if (!alive() || !active || !isTop || document.readyState === "loading") return;
+  sawTransition = true;
+  if (!checkedFrame) {
+    checkedFrame = true;
+    detectSiteTheme(`page changed: ${why}`, false);
+    if (!paintFrame) paintFrame = requestAnimationFrame(() => {
+      paintFrame = 0;
+      checkedFrame = false;
+      const late = dirty;
+      dirty = "";
+      if (late && alive() && active) detectSiteTheme(`page changed: ${late}`, false);
+    });
+  } else dirty = why;
+  clearTimeout(layerTimer);
+  layerTimer = setTimeout(() => { layerTimer = 0; if (alive() && active) markLayers(); }, 150);
+}
+const hasElementChange = records => records.some(r => {
+  for (const node of r.addedNodes ?? []) if (node.nodeType === 1) return true;
+  for (const node of r.removedNodes ?? []) if (node.nodeType === 1) return true;
+  return false;
+});
+function watchTransition(ms) {
+  if (!alive() || !active || !isTop || !document.body) return;
+  transition.observe(document.body, { childList: true, subtree: true });
+  clearTimeout(transitionTimer);
+  transitionTimer = setTimeout(() => {
+    transitionTimer = 0;
+    transition.disconnect();
+    const changed = sawTransition;
+    sawTransition = false;
+    if (changed && alive() && active && document.readyState !== "loading") {
+      detectSiteTheme("page settled", false);
+      markLayers();
+    }
+  }, ms);
+}
 function runRecheck(why) {
   if (!alive() || !active) return;
   if (document.readyState !== "loading") { detectSiteTheme(`page changed: ${why}`, false); markLayers(); }
@@ -309,9 +364,12 @@ const watch = () => { observer.observe(root, { attributes: true, childList: true
 const changed = records => [...new Set(records.map(({ type, attributeName, target }) =>
   type === "childList" ? "children of <html>" : `${attributeName} on <${target.localName}>`))].join(", ") || "<html> or <body>";
 observer = new MutationObserver(records => { if (!alive() || !active) return; watchBody(); recheck(changed(records)); });
+transition = new MutationObserver(records => { if (alive() && active && hasElementChange(records)) checkBeforePaint("overlay"); });
 chrome.storage.sync.get(Object.keys(defaults)).then(values => apply(values, true), () => apply({}, true));
-window.navigation?.addEventListener("currententrychange", () => recheck("in-page navigation", true), { signal });
-addEventListener("popstate", () => recheck("back or forward", true), { signal });
+window.navigation?.addEventListener("currententrychange", () => { recheck("in-page navigation", true); watchTransition(1500); }, { signal });
+addEventListener("popstate", () => { recheck("back or forward", true); watchTransition(1500); }, { signal });
+document.addEventListener("click", () => watchTransition(800), { signal, capture: true, passive: true });
+document.addEventListener("keydown", event => { if (event.key === "Escape") watchTransition(800); }, { signal, capture: true, passive: true });
 
 // light.js runs in the page's own world and can't reach the extension, so it asks here for the
 // cross-origin stylesheets it can't read. Trust boundary: the page can send this event too, so

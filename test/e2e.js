@@ -36,8 +36,14 @@ const hex = rgb => "#" + rgb.map(v => v.toString(16).padStart(2, "0")).join("");
     await new Promise(resolve => setTimeout(resolve, 100));
   }
   const browser = await chromium.connectOverCDP(`http://127.0.0.1:${fs.readFileSync(portFile, "utf8").split("\n")[0]}`);
-  const { id } = await (await browser.newBrowserCDPSession()).send("Extensions.loadUnpacked", { path: root });
   const context = browser.contexts()[0];
+  await context.route("https://preopen.test/**", route => route.fulfill({ contentType: "text/html",
+    body: "<!doctype html><html><body style='background:#fff;color:#000'><h1>Pre-opened tab</h1></body></html>" }));
+  // A tab opened before E-ink loaded (same state as an open tab after reloading the extension).
+  const preopen = await context.newPage();
+  await preopen.goto("https://preopen.test/");
+  await preopen.waitForLoadState();
+  const { id } = await (await browser.newBrowserCDPSession()).send("Extensions.loadUnpacked", { path: root });
   // /u/1/ serves the fixture recoloured like Gmail's own dark theme (approximate Material 3 dark colours).
   const fixture = fs.readFileSync(path.join(__dirname, "fixture.html"), "utf8");
   const darkTheme = `<style>
@@ -152,6 +158,28 @@ const hex = rgb => "#" + rgb.map(v => v.toString(16).padStart(2, "0")).join("");
     };
   });
   const aim = async site => { await popup.goto(`chrome-extension://${id}/popup.html#${site}`); await popup.reload(); };
+  // A tab opened before E-ink loaded gets E-ink injected when the popup opens, so This site works live with no reload.
+  const prePopup = await context.newPage();
+  await prePopup.addInitScript(() => {
+    const query = chrome.tabs.query.bind(chrome.tabs);
+    chrome.tabs.query = async info => {
+      if (!info.active) return query(info);
+      const tabs = await query({});
+      const target = tabs.findLast(tab => tab.url?.startsWith("https://preopen.test/"));
+      return target ? [target] : [];
+    };
+  });
+  await prePopup.goto(`chrome-extension://${id}/popup.html`);
+  await prePopup.waitForSelector("#site-row:not([disabled])", { timeout: 5000 });
+  assert.equal(await prePopup.textContent("#site-name"), "preopen.test");
+  await prePopup.click('input[name="site"][value="on"] + span');
+  await preopen.waitForFunction(() => document.documentElement.getAttribute("data-eink") === "dark");
+  assert.equal(await preopen.evaluate(() => getComputedStyle(document.documentElement).filter), "invert(0.85) grayscale(1)");
+  await prePopup.click('input[name="site"][value="default"] + span');
+  await preopen.waitForFunction(() => !document.documentElement.hasAttribute("data-eink"));
+  await prePopup.close();
+  await preopen.close();
+
   await popup.goto(`chrome-extension://${id}/popup.html#mail.google.com`);
   await popup.waitForSelector("#controls:not([disabled])");
   assert.equal(await selected("mode"), "auto", "E-ink defaults to Auto");
@@ -668,6 +696,26 @@ const hex = rgb => "#" + rgb.map(v => v.toString(16).padStart(2, "0")).join("");
   assert.ok(luminance(await pixel(site, 100, 100)) < 0.08, "no white flash when opening the viewer");
   await site.click("#close");
   assert.equal(await nextFrameDark(), false, "closing the viewer again removes data-site-dark before paint");
+  // Async modal mount 150 ms AFTER pushState (as X's React photo viewer does, inside <body> without
+  // mutating <html> or <body> attributes): must still flip data-site-dark before paint, never stay stuck light.
+  await site.evaluate(() => {
+    history.pushState({}, "", "/status/1/photo/async");
+    setTimeout(() => {
+      const layer = document.createElement("div");
+      layer.id = "async-viewer";
+      layer.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,0.9);z-index:99";
+      document.body.appendChild(layer);
+    }, 150);
+  });
+  await site.waitForSelector("#async-viewer");
+  assert.equal(await nextFrameDark(), true, "async modal mount sets data-site-dark before paint");
+  assert.ok(luminance(await pixel(site, 100, 100)) < 0.08, "async modal mount stays dark with no white flash");
+  await site.evaluate(() => {
+    history.back();
+    document.getElementById("async-viewer")?.remove();
+  });
+  assert.equal(await nextFrameDark(), false, "async modal unmount clears data-site-dark before paint");
+  assert.ok(luminance(await pixel(site, 100, 100)) < 0.08, "async modal unmount stays dark with no white flash");
   // The account's dark theme, switched on late on <body>.
   await site.click("#theme");
   await siteDarkIs(true);

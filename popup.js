@@ -65,10 +65,23 @@ chrome.storage.sync.get(Object.keys(defaults)).then(values => {
 }, () => {
   status.textContent = "Could not load the settings.";
 });
-// The page in this tab answers for its site. Chrome's own pages, the Web Store and tabs opened
-// before E-ink was loaded don't answer.
+// The page in this tab answers for its site. If a web tab was open before E-ink loaded or reloaded,
+// inject E-ink into it once so This site works live without reloading the tab. Chrome's own pages
+// and the Web Store reject injection and stay disabled.
+async function connect(tab) {
+  if (!tab?.id) return null;
+  try {
+    return await chrome.tabs.sendMessage(tab.id, "eink-ping", { frameId: 0 }) ?? null;
+  } catch {
+    if (!chrome.scripting || !/^https?:|^file:/i.test(tab.url ?? "")) return null;
+    const target = { tabId: tab.id, allFrames: true };
+    await chrome.scripting.insertCSS({ target, files: ["eink.css"] }).catch(() => {});
+    await chrome.scripting.executeScript({ target, files: ["settings.js", "content.js"] });
+    return await chrome.tabs.sendMessage(tab.id, "eink-ping", { frameId: 0 }) ?? null;
+  }
+}
 chrome.tabs.query({ active: true, currentWindow: true })
-  .then(([tab]) => chrome.tabs.sendMessage(tab.id, "eink-ping", { frameId: 0 }))
+  .then(([tab]) => connect(tab))
   .then(answer => { page = answer ?? null; render(); }, () => { page = null; render(); });
 
 render();
