@@ -490,6 +490,17 @@ test("the second click of a double click on a photo doesn't hide its viewer from
   assert.equal(s.siteDark(), true);
 });
 
+test("a dark site is dark again once a white panel opened by a click closes", async () => {
+  let panelOpen = false;
+  const s = content({ night: true, stored: { mode: "on" }, pageAt: () => chain(panelOpen ? lightPage : ["rgb(20, 20, 20)"]) });
+  s.ready(); await settled();
+  s.click(); panelOpen = true; s.bodyChanges();
+  assert.equal(s.siteDark(), false, "the white panel is inverted");
+  s.tick(); await settled();
+  s.click(); panelOpen = false; s.bodyChanges();
+  assert.equal(s.siteDark(), true);
+});
+
 test("our attributes come back if the page strips them, and our own writes don't set off a check", async () => {
   const s = content({ night: true, stored: { mode: "on" } }); await settled();
   s.ready();

@@ -7,7 +7,7 @@ const controller = new AbortController();
 const { signal } = controller;
 const storageChanges = chrome.storage.onChanged, messages = chrome.runtime.onMessage;
 let stopped = false, observer = null, transition = null, frame = 0, paintFrame = 0, pending = 0, loadedCheck = 0, transitionTimer = 0, layerTimer = 0;
-let burst = 0, queued = "", checkedFrame = false, dirty = "", routed = false, sawTransition = false, transitionUntil = 0;
+let burst = 0, queued = "", checkedFrame = false, dirty = "", routed = false, sawTransition = false, darkView = false, transitionUntil = 0;
 function alive() {
   if (stopped) return false;
   if (chrome.runtime?.id) return true;
@@ -232,6 +232,7 @@ function detectSiteTheme(why, remember = true) {
   note(`check (${why}): ${verdict(dark, points)}`);
   const key = darkKey();
   checked.add(key);
+  darkView = dark;
   decide(dark);
   if (!remember || location.href !== loadedAt) return;
   readCache(key).then(() => {
@@ -252,22 +253,28 @@ function stopTransition() {
   clearTimeout(layerTimer); layerTimer = 0;
   checkedFrame = false; dirty = ""; routed = false; sawTransition = false; transitionUntil = 0;
 }
+// A click or Escape alone can't make a light view dark: a small white dialog over a dark backdrop
+// would turn bright. It can end a dark view, and go back to it when what covered it closes.
+function checkTransition(why) {
+  if (!routed && !siteDark && !darkView) return;
+  const before = darkView;
+  detectSiteTheme(why, false);
+  if (!routed) darkView = before;
+}
 function checkBeforePaint(why) {
   if (!alive() || !active || !isTop || document.readyState === "loading") return;
   sawTransition = true;
-  if (routed || siteDark) {
-    if (!checkedFrame) {
-      checkedFrame = true;
-      detectSiteTheme(`page changed: ${why}`, false);
-      if (!paintFrame) paintFrame = requestAnimationFrame(() => {
-        paintFrame = 0;
-        checkedFrame = false;
-        const late = dirty;
-        dirty = "";
-        if (late && alive() && active && (routed || siteDark)) detectSiteTheme(`page changed: ${late}`, false);
-      });
-    } else dirty = why;
-  }
+  if (!checkedFrame) {
+    checkedFrame = true;
+    checkTransition(`page changed: ${why}`);
+    if (!paintFrame) paintFrame = requestAnimationFrame(() => {
+      paintFrame = 0;
+      checkedFrame = false;
+      const late = dirty;
+      dirty = "";
+      if (late && alive() && active) checkTransition(`page changed: ${late}`);
+    });
+  } else dirty = why;
   clearTimeout(layerTimer);
   layerTimer = setTimeout(() => { layerTimer = 0; if (alive() && active) markLayers(); }, 150);
 }
@@ -290,7 +297,7 @@ function watchTransition(ms, route = false) {
     transition.disconnect();
     // A layer can be added before its backdrop has faded in or its stylesheet has loaded.
     if (sawTransition && alive() && active && document.readyState !== "loading") {
-      if (routed || siteDark) detectSiteTheme("page settled", false);
+      checkTransition("page settled");
       markLayers();
     }
     routed = sawTransition = false;
