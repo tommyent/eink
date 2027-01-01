@@ -34,11 +34,11 @@ The folder is the unpacked extension. It needs no dependencies or build step.
 
 1. Open `chrome://extensions` and turn on Developer mode.
 2. Click Load unpacked and choose this folder.
-3. Reload open tabs. A page that was open before the extension loaded doesn't have it until it reloads.
+3. Open the popup on a tab that was already open, or reload the tab, to start E-ink there. Reload it to get the site's light design too.
 
 E-ink needs access to every site. Its details page reads "Allow this extension to read and change all your data on websites you visit", with the choices On click, On specific sites and On all sites. E-ink expects On all sites; the other two limit it to the sites you allow. A Web Store install would warn "Read and change all your data on all websites".
 
-**After changing any file**, press Reload on E-ink at `chrome://extensions`, then reload open tabs. A tab keeps running the old content script and CSS until it reloads, while the popup always loads fresh, so a new popup could write settings an old content script never reads. Keep Developer mode on: in a headless Chrome 156 test with it off, Chrome turned the reloaded extension off ("Turn on developer mode to use this extension").
+**After changing any file**, press Reload on E-ink at `chrome://extensions`, then reload open tabs. An open tab keeps its last appearance and ignores new settings until it reloads or the popup is opened on it, which puts the new content script and CSS in. Keep Developer mode on: in a headless Chrome 156 test with it off, Chrome turned the reloaded extension off ("Turn on developer mode to use this extension").
 
 Loading a copy from another folder makes a separate extension with its own settings. Switch the other copy off, or a page gets two filters.
 
@@ -96,21 +96,22 @@ A dark theme saved on the site itself would turn light under the plain filters. 
 
 If most points are dark, it sets `data-site-dark`: Dark uses `grayscale(1) contrast(0.8)` to soften near-black backgrounds and bright text, and Warm inverts the page to paper first. A GitHub-style #0d1117 page renders as #272727 under Dark. The site's theme attributes and selected theme stylesheets are left alone: some sites only load the colours for their selected theme. PDFs are skipped, because Chrome's viewer is dark around a white page.
 
-Single-page apps such as X change routes and switch their theme without reloading, so the page is checked again, at most every half second:
+Single-page apps such as X change routes and switch their theme without reloading, so the page is checked again before the next paint (attribute changes that keep coming wait up to half a second):
 
 - after in-page navigation (`pushState`, back and forward);
+- when elements are added or removed shortly after a click, Escape or in-page navigation, as when a photo viewer opens or closes;
 - whenever any attribute on `<html>` or `<body>` changes: classes, style, or data attributes such as Bootstrap's `data-bs-theme` and GitHub's `data-color-mode`;
 - when the page swaps in a new `<body>`, as Turbo does.
 
 If the page strips `data-eink`, it is put back. The answer a page gets as it loads is kept in `chrome.storage.local` per site and appearance, and written only when it changes, so the next visit starts right. Later answers (a dark photo viewer over a light feed, say) decide only the page as it is. Each tab decides for itself, and its frames follow its top page live.
 
-After an extension reload invalidates an old content script, its next callback disconnects its observer, removes its listeners and cancels its timers. Late API replies are ignored. It leaves the page's last appearance alone; refresh the page to load the new extension code.
+After an extension reload invalidates an old content script, its next callback disconnects its observer, removes its listeners and cancels its timers. Late API replies are ignored. It leaves the page's last appearance alone; opening the popup on the tab, or reloading it, loads the new extension code.
 
 ### The popup
 
 The popup uses the chosen palette. Arrow keys move between choices, labels are clickable, and the focused segment shows a ring. Expanding or collapsing Debug doesn't change whether captures are on.
 
-The popup asks the page in the current tab for its host name and whether its own dark theme is on. A page that doesn't answer is one Chrome keeps extensions off, or one that needs a reload; This site is disabled there, with that reason.
+The popup asks the page in the current tab for its host name and whether its own dark theme is on. If a web page or local file doesn't answer, because it was open before E-ink loaded or reloaded, the popup injects `eink.css`, `settings.js` and `content.js` into it and asks again. This site is disabled, with the reason, on a page that still doesn't answer, such as Chrome's own pages.
 
 ### Debug
 
