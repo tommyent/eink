@@ -5,13 +5,14 @@ if (!chrome.runtime?.id) return;
 const controller = new AbortController();
 const { signal } = controller;
 const storageChanges = chrome.storage.onChanged, messages = chrome.runtime.onMessage;
-let stopped = false, observer = null, pending = 0, loadedCheck = 0;
+let stopped = false, observer = null, frame = 0, pending = 0, loadedCheck = 0, burst = 0, queued = "";
 function alive() {
   if (stopped) return false;
   if (chrome.runtime?.id) return true;
   stopped = true;
   observer?.disconnect();
   controller.abort();
+  cancelAnimationFrame(frame);
   clearTimeout(pending);
   clearTimeout(loadedCheck);
   // Chrome can reject listener removal after reload, even through the saved event objects.
@@ -84,8 +85,10 @@ function apply(values = {}, initial = false) {
     } else recall();
   } else if (!active && wasActive) {
     observer?.disconnect();
+    cancelAnimationFrame(frame); frame = 0;
     clearTimeout(pending); pending = 0;
     clearTimeout(loadedCheck); loadedCheck = 0;
+    burst = 0; queued = "";
     clearMarks();
   }
 }
@@ -229,14 +232,32 @@ function detectSiteTheme(why, remember = true) {
 }
 
 // Single-page apps such as X change routes and switch their own theme without reloading, and may
-// rewrite <html>'s attributes: check again shortly after, at most every half second.
-function recheck(why) {
-  if (!alive() || !active || pending) return;
-  pending = setTimeout(() => {
-    pending = 0;
-    if (document.readyState !== "loading") { detectSiteTheme(`page changed: ${why}`, false); markLayers(); }
-    apply();
-  }, 500);
+// rewrite <html>'s attributes. Check before the next paint so overlays and route changes don't
+// flash, allowing one quick follow-up frame, then coalesce bursts to at most once every half second.
+function runRecheck(why) {
+  if (!alive() || !active) return;
+  if (document.readyState !== "loading") { detectSiteTheme(`page changed: ${why}`, false); markLayers(); }
+  apply();
+}
+function recheck(why, urgent = false) {
+  if (!alive() || !active) return;
+  queued = why;
+  if (!urgent && burst >= 2) return;
+  if (frame) return;
+  frame = requestAnimationFrame(() => {
+    frame = 0;
+    const reason = queued;
+    queued = "";
+    burst++;
+    if (!pending) pending = setTimeout(() => {
+      pending = 0;
+      burst = 0;
+      const late = queued;
+      queued = "";
+      if (late) runRecheck(late);
+    }, 500);
+    runRecheck(reason);
+  });
 }
 
 // Another tab's answer never reaches this one: each tab of a site may be on a different view.
@@ -289,8 +310,8 @@ const changed = records => [...new Set(records.map(({ type, attributeName, targe
   type === "childList" ? "children of <html>" : `${attributeName} on <${target.localName}>`))].join(", ") || "<html> or <body>";
 observer = new MutationObserver(records => { if (!alive() || !active) return; watchBody(); recheck(changed(records)); });
 chrome.storage.sync.get(Object.keys(defaults)).then(values => apply(values, true), () => apply({}, true));
-window.navigation?.addEventListener("currententrychange", () => recheck("in-page navigation"), { signal });
-addEventListener("popstate", () => recheck("back or forward"), { signal });
+window.navigation?.addEventListener("currententrychange", () => recheck("in-page navigation", true), { signal });
+addEventListener("popstate", () => recheck("back or forward", true), { signal });
 
 // light.js runs in the page's own world and can't reach the extension, so it asks here for the
 // cross-origin stylesheets it can't read. Trust boundary: the page can send this event too, so

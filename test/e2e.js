@@ -656,11 +656,18 @@ const hex = rgb => "#" + rgb.map(v => v.toString(16).padStart(2, "0")).join("");
   await cardFlipsIs(false);
   await photoIs("dark", "#viewer-photo", "the viewer's photo");
   await site.screenshot({ path: path.join(shots, "social-viewer-dark.png") });
-  // Back to the feed, and checked again.
+  // Back to the feed, and checked on the very next frame with no white flash on open or close.
+  const nextFrameDark = () => site.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve(document.documentElement.hasAttribute("data-site-dark")))));
   await site.click("#close");
-  await siteDarkIs(false);
+  assert.equal(await nextFrameDark(), false, "closing the viewer removes data-site-dark before paint");
+  assert.ok(luminance(await pixel(site, 100, 100)) < 0.08, "no white flash when closing the viewer");
   await cardFlipsIs(true);
   await photoIs("dark", "#post-photo", "a photo drawn as a background");
+  await site.click("#open");
+  assert.equal(await nextFrameDark(), true, "opening the viewer sets data-site-dark before paint");
+  assert.ok(luminance(await pixel(site, 100, 100)) < 0.08, "no white flash when opening the viewer");
+  await site.click("#close");
+  assert.equal(await nextFrameDark(), false, "closing the viewer again removes data-site-dark before paint");
   // The account's dark theme, switched on late on <body>.
   await site.click("#theme");
   await siteDarkIs(true);

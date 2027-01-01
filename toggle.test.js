@@ -57,7 +57,8 @@ class OffscreenCanvas {
 function content({ night = false, backgrounds = lightPage, pageAt, frame = false, contentType = "text/html", scheme,
   classes = [], links = [], elements = [], fetched = "", topDark, invalid = false, ...options } = {}) {
   const attributes = {}, events = {}, messages = [], filteredReads = [], dispatched = [], sent = [];
-  const timers = [], observers = [], navigation = [];
+  const timers = new Map(), frames = new Map(), observers = [], navigation = [];
+  let nextId = 0;
   const chromeStorage = storage(options), mac = appearance(night);
   const listen = (name, handler, options) => {
     events[name] = handler;
@@ -71,8 +72,10 @@ function content({ night = false, backgrounds = lightPage, pageAt, frame = false
       observe() { this.disconnected = false; } disconnect() { this.disconnected = true; } takeRecords() { this.dropped++; return []; } },
     getComputedStyle: el => { filteredReads.push("data-eink" in attributes); return { backgroundColor: el.backgroundColor, backgroundImage: "none", ...el.style }; },
     addEventListener: listen,
-    setTimeout(callback) { timers.push(callback); return timers.length; },
-    clearTimeout(id) { if (id) timers[id - 1] = null; },
+    setTimeout(callback) { const id = ++nextId; timers.set(id, callback); return id; },
+    clearTimeout(id) { timers.delete(id); },
+    requestAnimationFrame(callback) { const id = ++nextId; frames.set(id, callback); return id; },
+    cancelAnimationFrame(id) { frames.delete(id); },
     navigation: { addEventListener(name, listener, options) {
       if (name === "currententrychange") navigation.push(listener);
       options?.signal?.addEventListener("abort", () => { navigation.splice(navigation.indexOf(listener), 1); }, { once: true });
@@ -114,14 +117,18 @@ function content({ night = false, backgrounds = lightPage, pageAt, frame = false
     // The page navigating in place, changing <html> or <body>, or stripping one of our attributes.
     navigate: () => navigation.forEach(listener => listener()), popstate: () => events.popstate(),
     pageChanges: (records = []) => observers[0].callback(records), strip: name => { delete attributes[name]; observers[0].callback([]); },
-    pendingTimers: () => timers.filter(Boolean).length, silenced: () => observers[0].dropped, location: sandbox.location,
+    pendingTimers: () => timers.size + frames.size, silenced: () => observers[0].dropped, location: sandbox.location,
     invalidate: () => { delete sandbox.chrome.runtime; delete sandbox.chrome.storage; },
     invalidateId: () => { delete sandbox.chrome.runtime.id; },
     cssAnswers: () => dispatched.length,
     callbacks: () => ({ ...events }),
     resources: () => ({ observers: observers.filter(observer => !observer.disconnected).length,
       listeners: Object.keys(events).length + navigation.length + messages.length + chromeStorage.listeners.length + mac.listenerCount() }),
-    tick: () => { const due = timers.splice(0); due.forEach(callback => callback?.()); } };
+    tickFrame: () => { const due = [...frames.entries()]; frames.clear(); due.forEach(([, cb]) => cb()); },
+    tick: () => {
+      const dueFrames = [...frames.entries()]; frames.clear(); dueFrames.forEach(([, cb]) => cb());
+      const dueTimers = [...timers.entries()]; timers.clear(); dueTimers.forEach(([, cb]) => cb());
+    } };
 }
 
 test("orphaned content scripts stop every observer, listener and timer without changing the page", async () => {
@@ -388,7 +395,7 @@ test("an in-page route change or theme switch makes the page check again, withou
   const s = content({ night: true, stored: { mode: "on" }, pageAt: () => chain(viewerOpen ? ["rgba(0, 0, 0, 0.9)"] : lightPage) });
   s.ready(); await settled();
   assert.equal(s.siteDark(), false); assert.deepEqual(s.localWrites, [{ "dark:example.com:dark": false }]);
-  // A photo viewer opens over a black backdrop with pushState: checked again half a second later.
+  // A photo viewer opens over a black backdrop with pushState: checked before the next paint.
   viewerOpen = true;
   s.navigate(); s.navigate();
   assert.equal(s.pendingTimers(), 1, "one check for a burst of changes");
@@ -403,6 +410,20 @@ test("an in-page route change or theme switch makes the page check again, withou
   viewerOpen = true;
   s.pageChanges(); s.tick(); await settled();
   assert.equal(s.siteDark(), true);
+  // Rapid mutations after two immediate frames wait for the cooldown window instead of scanning every frame.
+  viewerOpen = false;
+  s.pageChanges(); s.tickFrame();
+  assert.equal(s.siteDark(), false);
+  viewerOpen = true;
+  s.pageChanges(); s.tickFrame();
+  assert.equal(s.siteDark(), true);
+  viewerOpen = false;
+  s.pageChanges(); s.pageChanges();
+  assert.equal(s.pendingTimers(), 1, "third mutation in window uses only the cooldown timer, no new frame");
+  s.tickFrame();
+  assert.equal(s.siteDark(), true, "third mutation waits for cooldown");
+  s.tick(); await settled();
+  assert.equal(s.siteDark(), false, "trailing check picks up the late change");
   assert.deepEqual(s.localWrites, [{ "dark:example.com:dark": false }], "only the answer at load is kept for the next visit");
   // The check 2.5 s after load, made after the route has changed, isn't kept either.
   s.location.href = "https://example.com/status/1/photo/1";
