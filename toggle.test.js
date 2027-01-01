@@ -116,7 +116,7 @@ function content({ night = false, backgrounds = lightPage, pageAt, frame = false
     change: (changes, area = "sync") => chromeStorage.listeners.forEach(listener => listener(changes, area)),
     // The page navigating in place, changing <html> or <body>, or stripping one of our attributes.
     navigate: () => navigation.forEach(listener => listener()), popstate: () => events.popstate(),
-    click: () => events.click(), escape: () => events.keydown({ key: "Escape" }),
+    click: (detail = 1) => events.click({ detail }), escape: () => events.keydown({ key: "Escape" }),
     pageChanges: (records = []) => observers[0].callback(records),
     bodyChanges: (records = [{ addedNodes: [{ nodeType: 1 }], removedNodes: [] }]) => { if (!observers[1].disconnected) observers[1].callback(records); },
     strip: name => { delete attributes[name]; observers[0].callback([]); },
@@ -476,6 +476,17 @@ test("a photo viewer that turns dark after it is added is caught when the page s
   assert.equal(s.siteDark(), false, "added, but its backdrop is still fading in or its stylesheet still loading");
   viewerStyled = true;
   s.tick(); await settled();
+  assert.equal(s.siteDark(), true);
+});
+
+test("the second click of a double click on a photo doesn't hide its viewer from the check", async () => {
+  let viewerOpen = false;
+  const s = content({ night: true, stored: { mode: "on" }, pageAt: () => chain(viewerOpen ? ["rgba(0, 0, 0, 0.9)"] : lightPage) });
+  s.ready(); await settled();
+  s.click(); s.navigate(); s.tickFrame();
+  s.click(2);
+  viewerOpen = true;
+  s.bodyChanges();
   assert.equal(s.siteDark(), true);
 });
 

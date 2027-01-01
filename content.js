@@ -375,7 +375,8 @@ transition = new MutationObserver(records => { if (alive() && active && hasEleme
 chrome.storage.sync.get(Object.keys(defaults)).then(values => apply(values, true), () => apply({}, true));
 window.navigation?.addEventListener("currententrychange", () => { recheck("in-page navigation", true); watchTransition(1500, true); }, { signal });
 addEventListener("popstate", () => { recheck("back or forward", true); watchTransition(1500, true); }, { signal });
-document.addEventListener("click", () => watchTransition(800), { signal, capture: true, passive: true });
+// The second click of a double click on a photo belongs to the route change the first one made.
+document.addEventListener("click", event => watchTransition(800, routed && event.detail > 1), { signal, capture: true, passive: true });
 document.addEventListener("keydown", event => { if (event.key === "Escape") watchTransition(800); }, { signal, capture: true, passive: true });
 
 // light.js runs in the page's own world and can't reach the extension, so it asks here for the
