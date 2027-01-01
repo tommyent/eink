@@ -39,7 +39,7 @@ const site = isTop ? location.hostname : hostOf(ancestors[ancestors.length - 1])
 // Whether the site is dark anyway. The answer a top page gets when it loads is remembered per site
 // and appearance, so the next visit starts right. Frames follow their own top page live, through
 // bg.js, not the remembered answer, which another tab of the site may have written.
-let siteDark = false, shown = "off";
+let siteDark = false, shown = "off", active = false, missed = null, asked = false;
 const darkKey = () => `dark:${site}:${night.matches ? "dark" : "light"}`;
 const cache = {}, reads = {}, checked = new Set();
 const readCache = key => reads[key] ??= chrome.storage.local.get(key).then(values => { if (alive()) cache[key] = values[key]; }, () => {});
@@ -48,10 +48,11 @@ const readCache = key => reads[key] ??= chrome.storage.local.get(key).then(value
 // through here, which drops the records they leave, so they can't set that off.
 const quietly = write => { write(); observer?.takeRecords(); };
 
-function apply(values = {}) {
+function apply(values = {}, initial = false) {
   if (!alive()) return;
   for (const key in defaults) if (key in values) settings[key] = values[key] ?? defaults[key];
-  const active = isActive(settings.mode, siteMode(settings, site), night.matches);
+  const wasActive = active;
+  active = isActive(settings.mode, siteMode(settings, site), night.matches);
   const palette = settings.palette === "warm" ? "warm" : "dark";
   quietly(() => {
     if (!isTop) {
@@ -60,12 +61,33 @@ function apply(values = {}) {
       else root.removeAttribute("data-eink-frame");
       return;
     }
-    if (!active) root.removeAttribute("data-eink");
-    else if (root.getAttribute("data-eink") !== palette) root.setAttribute("data-eink", palette);
-    root.toggleAttribute("data-site-dark", siteDark);
+    if (!active) { root.removeAttribute("data-eink"); root.removeAttribute("data-site-dark"); }
+    else {
+      if (root.getAttribute("data-eink") !== palette) root.setAttribute("data-eink", palette);
+      root.toggleAttribute("data-site-dark", siteDark);
+    }
   });
   const look = active ? palette + (siteDark ? " (site dark)" : "") : "off";
   if (isTop && look !== shown) note(`e-ink ${shown = look}`);
+  if (active && !wasActive) {
+    watch();
+    askTop();
+    if (missed || (!initial && document.readyState !== "loading")) {
+      const why = initial ? missed : "enabled", wasLoad = initial && missed === "load";
+      missed = null;
+      detectSiteTheme(why, initial);
+      markLayers();
+      if (wasLoad) {
+        clearTimeout(loadedCheck);
+        loadedCheck = setTimeout(() => { detectSiteTheme("2.5 s after load"); markLayers(); }, 2500);
+      }
+    } else recall();
+  } else if (!active && wasActive) {
+    observer?.disconnect();
+    clearTimeout(pending); pending = 0;
+    clearTimeout(loadedCheck); loadedCheck = 0;
+    clearMarks();
+  }
 }
 
 // A top page tells its frames whenever its answer changes; bg.js passes it to every frame in the tab.
@@ -73,16 +95,16 @@ function decide(dark) {
   if (!alive()) return;
   const changed = dark !== siteDark;
   siteDark = dark;
-  apply();
-  if (changed && isTop) chrome.runtime.sendMessage({ siteDark }).catch(alive);
+  if (active) apply();
+  if (changed && isTop && active) chrome.runtime.sendMessage({ siteDark }).catch(alive);
 }
 
 // A top page starts from the remembered answer, unless it has already checked for itself.
 function recall() {
-  if (!alive() || !isTop) return;
+  if (!alive() || !active || !isTop) return;
   const key = darkKey();
   readCache(key).then(() => {
-    if (!alive() || key !== darkKey() || checked.has(key) || typeof cache[key] !== "boolean") return;
+    if (!alive() || !active || key !== darkKey() || checked.has(key) || typeof cache[key] !== "boolean") return;
     note(`remembered: a ${cache[key] ? "dark" : "light"} site`);
     decide(cache[key]);
   });
@@ -149,8 +171,15 @@ const inWindow = box => [Math.min(box.right, innerWidth) - Math.max(box.left, 0)
 // marked at the next.
 let marked = { "data-eink-photo": new Map(), "data-eink-scrim": new Map() }, counted = "0 0";
 const fields = new Set(["input", "textarea", "select", "button"]);
+function clearMarks() {
+  for (const name in marked) {
+    for (const el of marked[name].keys()) el.removeAttribute(name);
+    marked[name].clear();
+  }
+  counted = "0 0";
+}
 function markLayers() {
-  if (!alive()) return;
+  if (!alive() || !active) return;
   const found = { "data-eink-photo": new Map(), "data-eink-scrim": new Map() };
   // A marked backdrop shows our white: take the mark off to read the page's own colour.
   for (const el of marked["data-eink-scrim"].keys()) el.removeAttribute("data-eink-scrim");
@@ -184,7 +213,7 @@ function markLayers() {
 const loadedAt = location.href;
 function detectSiteTheme(why, remember = true) {
   // Chrome's PDF viewer is dark around a white page: invert it like any light page.
-  if (!alive() || !isTop || document.contentType === "application/pdf") return;
+  if (!alive() || !active || !isTop || document.contentType === "application/pdf") return;
   const points = [];
   const dark = measure(points);
   note(`check (${why}): ${verdict(dark, points)}`);
@@ -202,7 +231,7 @@ function detectSiteTheme(why, remember = true) {
 // Single-page apps such as X change routes and switch their own theme without reloading, and may
 // rewrite <html>'s attributes: check again shortly after, at most every half second.
 function recheck(why) {
-  if (!alive() || pending) return;
+  if (!alive() || !active || pending) return;
   pending = setTimeout(() => {
     pending = 0;
     if (document.readyState !== "loading") { detectSiteTheme(`page changed: ${why}`, false); markLayers(); }
@@ -210,8 +239,6 @@ function recheck(why) {
   }, 500);
 }
 
-chrome.storage.sync.get(Object.keys(defaults)).then(apply, () => apply());
-recall();
 // Another tab's answer never reaches this one: each tab of a site may be on a different view.
 function onStorage(changes, area) {
   if (!alive()) return;
@@ -231,27 +258,37 @@ function onMessage(message, sender, reply) {
   if (!isTop && typeof message?.siteDark === "boolean") { told = true; decide(message.siteDark); }
 }
 messages.addListener(onMessage);
-if (!isTop) chrome.runtime.sendMessage("eink-top").then(dark => { if (alive() && !told && typeof dark === "boolean") decide(dark); }, alive);
+function askTop() {
+  if (isTop || asked || told) return;
+  asked = true;
+  chrome.runtime.sendMessage("eink-top").then(dark => { if (alive() && !told && typeof dark === "boolean") decide(dark); }, alive);
+}
 // Pages paint over time; check once the DOM is in, at load, once more after that, and when the tab comes back.
-document.addEventListener("DOMContentLoaded", () => { detectSiteTheme("page parsed"); markLayers(); }, { signal });
+document.addEventListener("DOMContentLoaded", () => {
+  if (!alive()) return;
+  if (!active) { missed ??= "page parsed"; return; }
+  detectSiteTheme("page parsed");
+  markLayers();
+}, { signal });
 addEventListener("load", () => {
   if (!alive()) return;
+  if (!active) { missed = "load"; return; }
   detectSiteTheme("load");
   markLayers();
   clearTimeout(loadedCheck);
   loadedCheck = setTimeout(() => { detectSiteTheme("2.5 s after load"); markLayers(); }, 2500);
 }, { signal });
-document.addEventListener("visibilitychange", () => { if (!alive() || document.hidden) return; detectSiteTheme("tab shown", false); }, { signal });
+document.addEventListener("visibilitychange", () => { if (!alive() || !active || document.hidden) return; detectSiteTheme("tab shown", false); }, { signal });
 // And whenever the page changes itself: in-page navigation (pushState, replaceState, back and
 // forward), any attribute on <html> or <body>, where sites switch their theme (class, style,
 // data-bs-theme, data-color-mode and others), a new <body> (Turbo swaps one in), and our own
 // attributes, if the page strips them.
 const watchBody = () => { if (document.body) observer.observe(document.body, { attributes: true }); };
+const watch = () => { observer.observe(root, { attributes: true, childList: true }); watchBody(); };
 const changed = records => [...new Set(records.map(({ type, attributeName, target }) =>
   type === "childList" ? "children of <html>" : `${attributeName} on <${target.localName}>`))].join(", ") || "<html> or <body>";
-observer = new MutationObserver(records => { if (!alive()) return; watchBody(); recheck(changed(records)); });
-observer.observe(root, { attributes: true, childList: true });
-watchBody();
+observer = new MutationObserver(records => { if (!alive() || !active) return; watchBody(); recheck(changed(records)); });
+chrome.storage.sync.get(Object.keys(defaults)).then(values => apply(values, true), () => apply({}, true));
 window.navigation?.addEventListener("currententrychange", () => recheck("in-page navigation"), { signal });
 addEventListener("popstate", () => recheck("back or forward"), { signal });
 

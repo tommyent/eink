@@ -67,8 +67,8 @@ function content({ night = false, backgrounds = lightPage, pageAt, frame = false
     matchMedia: mac.matchMedia, innerWidth: 1000, innerHeight: 800, devicePixelRatio: 2, URL, OffscreenCanvas, AbortController,
     performance: { now: () => 1234.4, getEntriesByType: type => type === "paint" ? [{ name: "first-paint", startTime: 76.2 }] : [] },
     CustomEvent: class { constructor(type, { detail }) { this.type = type; this.detail = detail; } },
-    MutationObserver: class { constructor(callback) { this.callback = callback; this.dropped = 0; observers.push(this); }
-      observe() {} disconnect() { this.disconnected = true; } takeRecords() { this.dropped++; return []; } },
+    MutationObserver: class { constructor(callback) { this.callback = callback; this.dropped = 0; this.disconnected = true; observers.push(this); }
+      observe() { this.disconnected = false; } disconnect() { this.disconnected = true; } takeRecords() { this.dropped++; return []; } },
     getComputedStyle: el => { filteredReads.push("data-eink" in attributes); return { backgroundColor: el.backgroundColor, backgroundImage: "none", ...el.style }; },
     addEventListener: listen,
     setTimeout(callback) { timers.push(callback); return timers.length; },
@@ -177,7 +177,7 @@ test("pending extension replies do nothing after context invalidation", async ()
   css.invalidate(); finishCSS("@media (prefers-color-scheme: dark) {}"); await settled();
   assert.equal(css.cssAnswers(), 0, "late fetched CSS cannot mutate the orphaned page");
   assert.deepEqual(css.resources(), { observers: 0, listeners: 0 });
-  const rejected = content({ frame: true, topDark: new Promise((resolve, reject) => { rejectFrame = reject; }) });
+  const rejected = content({ night: true, frame: true, topDark: new Promise((resolve, reject) => { rejectFrame = reject; }) });
   await settled();
   rejected.invalidate(); rejectFrame(new Error("Extension context invalidated")); await settled();
   assert.deepEqual(rejected.resources(), { observers: 0, listeners: 0 }, "a rejected pending request also cleans up");
@@ -299,25 +299,27 @@ test("content script applies sync changes live and ignores other changes", async
 });
 
 test("the dark-site check votes on a grid, so one dark element can't decide", async () => {
+  const on = { stored: { mode: "on" } };
   // A light page with a black video player across the middle of the screen.
-  const player = content({ pageAt: (x, y) => chain(y === 400 && x >= 400 && x <= 600 ? ["rgb(0, 0, 0)"] : lightPage) });
-  player.ready(); assert.equal(player.siteDark(), false);
-  const dark = content({ backgrounds: ["rgba(0, 0, 0, 0)", "rgba(255, 255, 255, 0.1)", "rgb(31, 31, 31)", "rgb(255, 255, 255)"] });
-  dark.ready(); assert.equal(dark.siteDark(), true);
-  const canvas = content({ backgrounds: ["rgba(0, 0, 0, 0)"] }); canvas.ready();
+  const player = content({ ...on, pageAt: (x, y) => chain(y === 400 && x >= 400 && x <= 600 ? ["rgb(0, 0, 0)"] : lightPage) });
+  player.ready(); await settled(); assert.equal(player.siteDark(), false);
+  const dark = content({ ...on, backgrounds: ["rgba(0, 0, 0, 0)", "rgba(255, 255, 255, 0.1)", "rgb(31, 31, 31)", "rgb(255, 255, 255)"] });
+  dark.ready(); await settled(); assert.equal(dark.siteDark(), true);
+  const canvas = content({ ...on, backgrounds: ["rgba(0, 0, 0, 0)"] }); canvas.ready(); await settled();
   assert.equal(canvas.siteDark(), false, "nothing opaque: Chrome's white canvas shows");
-  const meta = content({ scheme: "dark" }); meta.ready(); assert.equal(meta.siteDark(), true);
-  const both = content({ scheme: "light dark" }); both.ready(); assert.equal(both.siteDark(), false, "light dark leaves it to the grid");
-  const saved = content({ classes: ["dark"] }); saved.ready(); assert.equal(saved.siteDark(), true);
+  const meta = content({ ...on, scheme: "dark" }); meta.ready(); await settled(); assert.equal(meta.siteDark(), true);
+  const both = content({ ...on, scheme: "light dark" }); both.ready(); await settled(); assert.equal(both.siteDark(), false, "light dark leaves it to the grid");
+  const saved = content({ ...on, classes: ["dark"] }); saved.ready(); await settled(); assert.equal(saved.siteDark(), true);
 });
 
 test("the dark-site check reads colours in any colour space", async () => {
+  const on = { stored: { mode: "on" } };
   // Tailwind 4 writes its colours in oklch(), which Chrome computes as oklch(), not rgb().
-  const light = content({ backgrounds: ["rgba(0, 0, 0, 0)", "oklch(0.985 0.002 247.839)"] }); light.ready();
+  const light = content({ ...on, backgrounds: ["rgba(0, 0, 0, 0)", "oklch(0.985 0.002 247.839)"] }); light.ready(); await settled();
   assert.equal(light.siteDark(), false);
-  const dark = content({ backgrounds: ["oklch(0.21 0.034 264.665)", "rgb(255, 255, 255)"] }); dark.ready();
+  const dark = content({ ...on, backgrounds: ["oklch(0.21 0.034 264.665)", "rgb(255, 255, 255)"] }); dark.ready(); await settled();
   assert.equal(dark.siteDark(), true);
-  const unknown = content({ backgrounds: ["colour-from-the-future(1)"] }); unknown.ready();
+  const unknown = content({ ...on, backgrounds: ["colour-from-the-future(1)"] }); unknown.ready(); await settled();
   assert.equal(unknown.siteDark(), false, "a colour the canvas can't read counts as transparent, not black");
 });
 
@@ -333,14 +335,14 @@ test("the dark-site check reads the page without our filter, and skips PDFs", as
 });
 
 test("the answer is remembered per site and appearance, and written only when it changes", async () => {
-  const known = content({ night: true, local: { "dark:example.com:dark": true } }); await settled();
+  const known = content({ night: true, stored: { mode: "on" }, local: { "dark:example.com:dark": true } }); await settled();
   assert.equal(known.siteDark(), true, "a remembered dark site starts dark, before any check");
   known.setNight(false); await settled();
   assert.equal(known.siteDark(), true, "nothing remembered for day: the night answer stays until a check");
   const same = content({ night: true, backgrounds: ["rgb(20, 20, 20)"], local: { "dark:example.com:dark": true } });
   same.ready(); same.load(); await settled();
   assert.deepEqual(same.localWrites, []);
-  const fresh = content(); fresh.ready(); fresh.load(); await settled();
+  const fresh = content({ stored: { mode: "on" } }); fresh.ready(); fresh.load(); await settled();
   assert.deepEqual(fresh.localWrites, [{ "dark:example.com:light": false }], "one write, not one per check");
   const changed = content({ night: true, local: { "dark:example.com:dark": true } }); await settled();
   changed.ready(); await settled();
@@ -455,7 +457,7 @@ test("the dark-site check puts our attribute back even if reading the page fails
 });
 
 test("the page tells the popup its site and whether it is dark anyway", async () => {
-  const s = content({ backgrounds: ["rgb(20, 20, 20)"] }); s.ready();
+  const s = content({ stored: { mode: "on" }, backgrounds: ["rgb(20, 20, 20)"] }); s.ready(); await settled();
   assert.deepEqual({ ...await s.ping() }, { site: "example.com", siteDark: true });
 });
 
@@ -540,6 +542,54 @@ test("each check marks photos drawn as stylesheet backgrounds and dark transluce
   const frame = content({ frame: true, night: true, stored: { mode: "on" }, elements: [inFrame] }); await settled();
   frame.ready();
   assert.deepEqual(inFrame.attributes, { "data-eink-photo": "" });
+});
+
+test("inactive pages skip DOM scans, theme checks, observers and marks, and clean up when switched off", async () => {
+  const photo = element("photo", [0, 0, 400, 300], { backgroundImage: 'url("hero.jpg")' });
+  const scrim = element("scrim", [0, 100, 1000, 900], { position: "fixed", backgroundColor: "rgba(0, 0, 0, 0.5)" });
+  const s = content({ night: true, stored: { mode: "off" }, backgrounds: ["rgb(20, 20, 20)"], elements: [photo, scrim] });
+  await settled();
+  s.ready(); s.load(); s.navigate(); s.popstate(); s.pageChanges(); s.tick(); await settled();
+  assert.equal(s.palette(), "off");
+  assert.equal(s.siteDark(), false);
+  assert.equal(s.filteredReads.length, 0, "no computed style reads while off");
+  assert.deepEqual(s.localWrites, [], "no theme cache writes while off");
+  assert.deepEqual(s.sent, [], "no messages to bg.js while off");
+  assert.equal(s.pendingTimers(), 0);
+  assert.equal(s.resources().observers, 0);
+  assert.deepEqual(photo.attributes, {});
+  assert.deepEqual(scrim.attributes, {});
+  // Switching this site on live scans, detects dark theme, marks layers and attaches the observer.
+  s.change({ on: { newValue: ["example.com"] } }); await settled();
+  assert.equal(s.palette(), "dark");
+  assert.equal(s.siteDark(), true);
+  assert.equal(s.resources().observers, 1);
+  assert.deepEqual(photo.attributes, { "data-eink-photo": "" });
+  assert.deepEqual(scrim.attributes, { "data-eink-scrim": "0.50" });
+  // Switching off removes every attribute, mark, timer and observer.
+  s.navigate();
+  s.change({ on: { newValue: [] } });
+  assert.equal(s.palette(), "off");
+  assert.equal(s.siteDark(), false);
+  assert.equal(s.pendingTimers(), 0);
+  assert.equal(s.resources().observers, 0);
+  assert.deepEqual(photo.attributes, {});
+  assert.deepEqual(scrim.attributes, {});
+  // Inactive frames skip asking bg.js and marking photos until turned on.
+  const inFrame = element("photo", [0, 0, 400, 300], { backgroundImage: 'url("hero.jpg")' });
+  const frame = content({ frame: true, night: true, stored: { mode: "off" }, elements: [inFrame], topDark: false });
+  await settled(); frame.ready();
+  assert.deepEqual(frame.sent, []);
+  assert.deepEqual(inFrame.attributes, {});
+  frame.change({ on: { newValue: ["example.com"] } }); await settled();
+  assert.deepEqual(frame.sent, ["eink-top"]);
+  assert.deepEqual(inFrame.attributes, { "data-eink-photo": "" });
+  // A fast page that finishes load before sync storage resolves still records a load check and delayed recheck.
+  const fast = content({ night: true, stored: { mode: "on" }, backgrounds: [] });
+  fast.ready(); fast.load(); await settled();
+  const report = JSON.parse(JSON.stringify(await fast.debug()));
+  assert.ok(report.timeline.some(event => /check \(load\):/.test(event)));
+  assert.equal(fast.pendingTimers(), 1);
 });
 
 test("a site switched off stays as it is, live, and so do its frames", async () => {
