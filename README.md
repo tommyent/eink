@@ -99,7 +99,7 @@ If most points are dark, it sets `data-site-dark`: Dark uses `grayscale(1) contr
 Single-page apps such as X change routes and switch their theme without reloading, so the page is checked again before the next paint (attribute changes that keep coming wait up to half a second):
 
 - after in-page navigation (`pushState`, back and forward);
-- when elements are added or removed shortly after a click, Escape or in-page navigation, as when a photo viewer opens or closes;
+- when elements are added or removed shortly after in-page navigation (or after a click or Escape to leave a dark view and mark new backdrops), as when a photo viewer opens or closes;
 - whenever any attribute on `<html>` or `<body>` changes: classes, style, or data attributes such as Bootstrap's `data-bs-theme` and GitHub's `data-color-mode`;
 - when the page swaps in a new `<body>`, as Turbo does.
 

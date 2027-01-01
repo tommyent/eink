@@ -716,6 +716,32 @@ const hex = rgb => "#" + rgb.map(v => v.toString(16).padStart(2, "0")).join("");
   });
   assert.equal(await nextFrameDark(), false, "async modal unmount clears data-site-dark before paint");
   assert.ok(luminance(await pixel(site, 100, 100)) < 0.08, "async modal unmount stays dark with no white flash");
+  await site.waitForFunction(() => location.pathname === "/" && performance.now() > 3500);
+  // A click opening a small white confirm dialog over an 80% dark backdrop WITHOUT changing the URL
+  // must keep the light page inverted (so the dialog stays dark, not bright white) and mark the backdrop.
+  await site.evaluate(() => {
+    const trigger = document.createElement("button");
+    trigger.id = "open-confirm";
+    trigger.textContent = "Confirm";
+    trigger.onclick = () => {
+      const backdrop = document.createElement("div");
+      backdrop.id = "confirm-backdrop";
+      backdrop.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,0.8);z-index:99;display:grid;place-items:center";
+      const dialog = document.createElement("div");
+      dialog.id = "confirm-dialog";
+      dialog.style.cssText = "width:400px;height:200px;background:#fff;color:#000";
+      dialog.textContent = "Are you sure?";
+      backdrop.appendChild(dialog);
+      document.body.appendChild(backdrop);
+    };
+    document.body.appendChild(trigger);
+  });
+  await site.click("#open-confirm");
+  await site.waitForTimeout(300);
+  assert.equal(await site.evaluate(() => document.documentElement.hasAttribute("data-site-dark")), false, "click-only dialog over 80% backdrop does not drop inversion");
+  assert.equal(await site.locator("#confirm-backdrop").getAttribute("data-eink-scrim"), "0.80", "click-only backdrop is marked as a scrim");
+  assert.ok(luminance(await pixel(site, 640, 400)) < 0.08, "small white dialog stays dark-inverted, not bright white");
+  await site.evaluate(() => { document.getElementById("confirm-backdrop")?.remove(); document.getElementById("open-confirm")?.remove(); });
   // The account's dark theme, switched on late on <body>.
   await site.click("#theme");
   await siteDarkIs(true);

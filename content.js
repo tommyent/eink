@@ -7,7 +7,7 @@ const controller = new AbortController();
 const { signal } = controller;
 const storageChanges = chrome.storage.onChanged, messages = chrome.runtime.onMessage;
 let stopped = false, observer = null, transition = null, frame = 0, paintFrame = 0, pending = 0, loadedCheck = 0, transitionTimer = 0, layerTimer = 0;
-let burst = 0, queued = "", checkedFrame = false, dirty = "", sawTransition = false;
+let burst = 0, queued = "", checkedFrame = false, dirty = "", routed = false, transitionUntil = 0;
 function alive() {
   if (stopped) return false;
   if (chrome.runtime?.id) return true;
@@ -250,22 +250,23 @@ function stopTransition() {
   cancelAnimationFrame(paintFrame); paintFrame = 0;
   clearTimeout(transitionTimer); transitionTimer = 0;
   clearTimeout(layerTimer); layerTimer = 0;
-  checkedFrame = false; dirty = ""; sawTransition = false;
+  checkedFrame = false; dirty = ""; routed = false; transitionUntil = 0;
 }
 function checkBeforePaint(why) {
   if (!alive() || !active || !isTop || document.readyState === "loading") return;
-  sawTransition = true;
-  if (!checkedFrame) {
-    checkedFrame = true;
-    detectSiteTheme(`page changed: ${why}`, false);
-    if (!paintFrame) paintFrame = requestAnimationFrame(() => {
-      paintFrame = 0;
-      checkedFrame = false;
-      const late = dirty;
-      dirty = "";
-      if (late && alive() && active) detectSiteTheme(`page changed: ${late}`, false);
-    });
-  } else dirty = why;
+  if (routed || siteDark) {
+    if (!checkedFrame) {
+      checkedFrame = true;
+      detectSiteTheme(`page changed: ${why}`, false);
+      if (!paintFrame) paintFrame = requestAnimationFrame(() => {
+        paintFrame = 0;
+        checkedFrame = false;
+        const late = dirty;
+        dirty = "";
+        if (late && alive() && active && (routed || siteDark)) detectSiteTheme(`page changed: ${late}`, false);
+      });
+    } else dirty = why;
+  }
   clearTimeout(layerTimer);
   layerTimer = setTimeout(() => { layerTimer = 0; if (alive() && active) markLayers(); }, 150);
 }
@@ -274,19 +275,19 @@ const hasElementChange = records => records.some(r => {
   for (const node of r.removedNodes ?? []) if (node.nodeType === 1) return true;
   return false;
 });
-function watchTransition(ms) {
+function watchTransition(ms, route = false) {
   if (!alive() || !active || !isTop || !document.body) return;
+  routed = route;
   transition.observe(document.body, { childList: true, subtree: true });
+  const until = performance.now() + ms;
+  if (transitionTimer && until <= transitionUntil) return;
+  transitionUntil = until;
   clearTimeout(transitionTimer);
   transitionTimer = setTimeout(() => {
     transitionTimer = 0;
+    transitionUntil = 0;
+    routed = false;
     transition.disconnect();
-    const changed = sawTransition;
-    sawTransition = false;
-    if (changed && alive() && active && document.readyState !== "loading") {
-      detectSiteTheme("page settled", false);
-      markLayers();
-    }
   }, ms);
 }
 function runRecheck(why) {
@@ -366,8 +367,8 @@ const changed = records => [...new Set(records.map(({ type, attributeName, targe
 observer = new MutationObserver(records => { if (!alive() || !active) return; watchBody(); recheck(changed(records)); });
 transition = new MutationObserver(records => { if (alive() && active && hasElementChange(records)) checkBeforePaint("overlay"); });
 chrome.storage.sync.get(Object.keys(defaults)).then(values => apply(values, true), () => apply({}, true));
-window.navigation?.addEventListener("currententrychange", () => { recheck("in-page navigation", true); watchTransition(1500); }, { signal });
-addEventListener("popstate", () => { recheck("back or forward", true); watchTransition(1500); }, { signal });
+window.navigation?.addEventListener("currententrychange", () => { recheck("in-page navigation", true); watchTransition(1500, true); }, { signal });
+addEventListener("popstate", () => { recheck("back or forward", true); watchTransition(1500, true); }, { signal });
 document.addEventListener("click", () => watchTransition(800), { signal, capture: true, passive: true });
 document.addEventListener("keydown", event => { if (event.key === "Escape") watchTransition(800); }, { signal, capture: true, passive: true });
 

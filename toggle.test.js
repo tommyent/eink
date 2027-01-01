@@ -433,6 +433,16 @@ test("an in-page route change or theme switch makes the page check again, withou
   s.bodyChanges();
   assert.equal(s.siteDark(), false, "modal unmount on Escape clears siteDark immediately before paint");
   s.tick(); await settled();
+  // A click opening a small confirm dialog over a dark translucent backdrop without a route change
+  // (even right after a previous route change) must NOT flip a light page to siteDark.
+  s.popstate(); s.tickFrame();
+  s.click();
+  viewerOpen = true;
+  s.bodyChanges();
+  assert.equal(s.siteDark(), false, "click-only overlay without a route change keeps a light page inverted");
+  s.tick(); await settled();
+  assert.equal(s.siteDark(), false, "settling a click-only overlay still keeps the light page inverted");
+  viewerOpen = false;
   viewerOpen = true;
   s.pageChanges(); s.tick(); await settled();
   assert.equal(s.siteDark(), true);
