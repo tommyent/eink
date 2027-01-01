@@ -7,7 +7,7 @@ const controller = new AbortController();
 const { signal } = controller;
 const storageChanges = chrome.storage.onChanged, messages = chrome.runtime.onMessage;
 let stopped = false, observer = null, transition = null, frame = 0, paintFrame = 0, pending = 0, loadedCheck = 0, transitionTimer = 0, layerTimer = 0;
-let burst = 0, queued = "", checkedFrame = false, dirty = "", routed = false, transitionUntil = 0;
+let burst = 0, queued = "", checkedFrame = false, dirty = "", routed = false, sawTransition = false, transitionUntil = 0;
 function alive() {
   if (stopped) return false;
   if (chrome.runtime?.id) return true;
@@ -250,10 +250,11 @@ function stopTransition() {
   cancelAnimationFrame(paintFrame); paintFrame = 0;
   clearTimeout(transitionTimer); transitionTimer = 0;
   clearTimeout(layerTimer); layerTimer = 0;
-  checkedFrame = false; dirty = ""; routed = false; transitionUntil = 0;
+  checkedFrame = false; dirty = ""; routed = false; sawTransition = false; transitionUntil = 0;
 }
 function checkBeforePaint(why) {
   if (!alive() || !active || !isTop || document.readyState === "loading") return;
+  sawTransition = true;
   if (routed || siteDark) {
     if (!checkedFrame) {
       checkedFrame = true;
@@ -286,8 +287,13 @@ function watchTransition(ms, route = false) {
   transitionTimer = setTimeout(() => {
     transitionTimer = 0;
     transitionUntil = 0;
-    routed = false;
     transition.disconnect();
+    // A layer can be added before its backdrop has faded in or its stylesheet has loaded.
+    if (sawTransition && alive() && active && document.readyState !== "loading") {
+      if (routed || siteDark) detectSiteTheme("page settled", false);
+      markLayers();
+    }
+    routed = sawTransition = false;
   }, ms);
 }
 function runRecheck(why) {

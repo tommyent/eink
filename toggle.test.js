@@ -467,6 +467,18 @@ test("an in-page route change or theme switch makes the page check again, withou
   assert.deepEqual(s.localWrites, [{ "dark:example.com:dark": false }]);
 });
 
+test("a photo viewer that turns dark after it is added is caught when the page settles", async () => {
+  let viewerStyled = false;
+  const s = content({ night: true, stored: { mode: "on" }, pageAt: () => chain(viewerStyled ? ["rgba(0, 0, 0, 0.9)"] : lightPage) });
+  s.ready(); await settled();
+  s.navigate(); s.tickFrame();
+  s.bodyChanges(); s.tickFrame();
+  assert.equal(s.siteDark(), false, "added, but its backdrop is still fading in or its stylesheet still loading");
+  viewerStyled = true;
+  s.tick(); await settled();
+  assert.equal(s.siteDark(), true);
+});
+
 test("our attributes come back if the page strips them, and our own writes don't set off a check", async () => {
   const s = content({ night: true, stored: { mode: "on" } }); await settled();
   s.ready();
