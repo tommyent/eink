@@ -754,6 +754,7 @@ const hex = rgb => "#" + rgb.map(v => v.toString(16).padStart(2, "0")).join("");
   await site.evaluate(() => document.documentElement.removeAttribute("data-eink"));
   await siteEink("dark");
   await site.waitForFunction(() => performance.now() > 3500);
+  await site.waitForTimeout(900);
   assert.equal(await site.evaluate(() => new Promise(resolve => {
     let changes = 0;
     const watch = new MutationObserver(records => { changes += records.length; });
