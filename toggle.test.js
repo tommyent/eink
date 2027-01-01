@@ -557,7 +557,7 @@ const element = (name, [left, top, right, bottom], style = {}, { localName = "di
   const attributes = {};
   return { localName, id: "", classList: [name], attributes, textContent, getBoundingClientRect: () => ({ left, top, right, bottom }),
     style: { display: "block", visibility: "visible", opacity: "1", backdropFilter: "none", filter: "none", pointerEvents: "auto", ...style },
-    getAttribute: key => attributes[key] ?? null, hasAttribute: key => key in attributes,
+    getAnimations: () => [], getAttribute: key => attributes[key] ?? null, hasAttribute: key => key in attributes,
     setAttribute(key, value) { attributes[key] = value; }, removeAttribute(key) { delete attributes[key]; } };
 };
 
@@ -588,6 +588,24 @@ test("a Debug capture reports the settings, the grid, large fixed layers and eac
   // A frame doesn't answer: only the top page is captured.
   const frame = content({ frame: true }); await settled();
   assert.equal(await Promise.race([frame.debug(), settled().then(() => "no answer")]), "no answer");
+});
+
+test("a backdrop with a transition on its colour keeps its mark at every check", async () => {
+  const scrim = element("scrim", [0, 100, 1000, 900], { position: "fixed" });
+  // Chrome fades it between the page's own colour and eink.css's white, until the fade is finished.
+  const target = () => "data-eink-scrim" in scrim.attributes ? "rgba(255, 255, 255, 0.5)" : "rgba(0, 0, 0, 0.5)";
+  let shown = target(), others = 0;
+  Object.defineProperty(scrim.style, "backgroundColor", { enumerable: true, get: () => shown });
+  scrim.getAnimations = () => [{ transitionProperty: "opacity", finish: () => { others++; } },
+    ...(shown === target() ? [] : [{ transitionProperty: "background-color", finish: () => { shown = target(); } }])];
+  const s = content({ night: true, stored: { mode: "on" }, elements: [scrim] }); await settled();
+  s.ready();
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(scrim.attributes, { "data-eink-scrim": "0.50" });
+    assert.equal(shown, "rgba(255, 255, 255, 0.5)", "white at once, not after a fade from the haze");
+    s.pageChanges(); s.tick(); await settled();
+  }
+  assert.equal(others, 0, "the site's own fades are left alone");
 });
 
 test("each check marks photos drawn as stylesheet backgrounds and dark translucent backdrops, and unmarks what changed", async () => {

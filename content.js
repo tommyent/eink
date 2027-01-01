@@ -158,13 +158,21 @@ function pageIsDark(points = []) {
 const verdict = (dark, points) => `${dark ? "dark" : "light"}, ${points.length
   ? `${points.filter(([lightness]) => lightness < 100).length} of 12 points dark` : "from the page's color-scheme or dark class"}`;
 
+// A backdrop with a CSS transition on its colour would fade between the page's own colour and our
+// white each time we take the mark off or put it on: skip to the end of that fade.
+function skipFades(layers) {
+  for (const el of layers) for (const fade of el.getAnimations()) if (fade.transitionProperty === "background-color") fade.finish();
+}
+
 // Reads the page's own colours: our white canvas and filters all key off data-eink.
 function measure(points) {
   const palette = root.getAttribute("data-eink");
   let dark;
   quietly(() => {
     root.removeAttribute("data-eink");
+    skipFades(marked["data-eink-scrim"].keys());
     try { dark = pageIsDark(points); } finally { if (palette) root.setAttribute("data-eink", palette); }
+    skipFades(marked["data-eink-scrim"].keys());
   });
   return dark;
 }
@@ -196,6 +204,7 @@ function markLayers() {
   const found = { "data-eink-photo": new Map(), "data-eink-scrim": new Map() };
   // A marked backdrop shows our white: take the mark off to read the page's own colour.
   for (const el of marked["data-eink-scrim"].keys()) el.removeAttribute("data-eink-scrim");
+  skipFades(marked["data-eink-scrim"].keys());
   for (const el of document.querySelectorAll("body *")) {
     const style = getComputedStyle(el);
     if (style.backgroundImage.includes("url(")) {
@@ -214,6 +223,7 @@ function markLayers() {
     for (const [el, value] of found[name]) if (el.getAttribute(name) !== value) el.setAttribute(name, value);
   }
   marked = found;
+  skipFades(found["data-eink-scrim"].keys());
   const photos = found["data-eink-photo"].size, scrims = found["data-eink-scrim"].size;
   if (isTop && `${photos} ${scrims}` !== counted) note(`marked: ${photos} background photos to flip back, ${scrims} backdrops to lighten`);
   counted = `${photos} ${scrims}`;
